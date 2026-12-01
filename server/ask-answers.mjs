@@ -28,14 +28,20 @@ export async function answerAskQuestions(io, answers) {
     await io.choose(a.index);
     await io.sleep(500);
   }
-  // Multi-question asks stop on the review screen until "Submit answers" is chosen.
-  for (let tries = 0; tries < 4; tries++) {
+  // Multi-question asks stop on the review screen until "Submit answers" is chosen. Confirm the
+  // submit actually landed: returning success while the TUI is still parked on the review screen
+  // made the box clear the card and leave the session stuck forever.
+  let submitted = false;
+  for (let tries = 0; tries < 8; tries++) {
     if (!(await io.isWaiting())) return true;
     const p = await io.readPrompt();
     const submit = p && p.kind === 'review' && p.options.find((o) => /^submit/i.test(o.label));
-    if (submit) { await io.choose(submit.n); return true; }
-    if (answers.length === 1) return true; // single question: Enter already submitted
+    if (submit) { await io.choose(submit.n); submitted = true; await io.sleep(600); continue; }
+    if (answers.length === 1 || submitted) return true; // submitted; a still-waiting session is a NEW prompt
     await io.sleep(400);
+  }
+  if (answers.length > 1 && !submitted) {
+    throw new Error('Picked your answers but could not find the Submit button — tap Submit on the card, or answer on desktop.');
   }
   return true;
 }

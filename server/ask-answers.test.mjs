@@ -37,3 +37,12 @@ test('labels match across TUI wrapping/truncation', () => {
   assert.ok(sameLabel('Single date 12/11/2025 (Recommended)', 'Single  date 12/11/2025 (Recom'));
   assert.ok(!sameLabel('Keep CT', 'Single date'));
 });
+test('multi-question ask fails loudly when the review screen cannot be submitted', async () => {
+  let step = 0;
+  const io = {
+    readPrompt: async () => step === 0 ? { kind: 'question', options: [{ n: 1, label: 'A' }] }
+      : step === 1 ? { kind: 'question', options: [{ n: 1, label: 'B' }] } : null, // review unparseable
+    choose: async () => { step++; }, isWaiting: async () => true, sleep: async () => {},
+  };
+  await assert.rejects(answerAskQuestions(io, [{ index: 1, label: 'A' }, { index: 1, label: 'B' }]), /Submit/);
+});
