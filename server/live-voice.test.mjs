@@ -18,7 +18,7 @@ const cfgOf = (env) => (k, d = '') => (env[k] == null || env[k] === '' ? d : env
 // config defaults + '' treated as unset (INC-1088 lesson)
 {
   const c = liveVoiceConfig(cfgOf({ VOICE_LIVE_MODEL: '' }));
-  assert.equal(c.model, 'gpt-live-1');
+  assert.equal(c.model, 'gpt-live-1.1');
   assert.equal(c.voice, 'marin');
   assert.equal(c.backendModel, 'gpt-6-luna');
   assert.equal(c.ackDelayMs, undefined); // client delegation (and its ack delay) is gone
@@ -133,12 +133,12 @@ const cfgOf = (env) => (k, d = '') => (env[k] == null || env[k] === '' ? d : env
 {
   let seen;
   const ok = await createLiveWebrtcSession({
-    apiKey: 'k', session: { model: 'gpt-live-1' }, sdp: 'v=0',
+    apiKey: 'k', session: { model: 'gpt-live-1.1' }, sdp: 'v=0',
     fetchImpl: async (url, init) => { seen = { url, init }; return { ok: true, status: 201, json: async () => ({ session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: 'answer' } }) }; },
   });
   assert.equal(seen.url, 'https://api.openai.com/v1/live/sessions');
   assert.equal(seen.init.headers.Authorization, 'Bearer k');
-  assert.deepEqual(JSON.parse(seen.init.body), { session: { model: 'gpt-live-1' }, transport: { type: 'webrtc', sdp: 'v=0' } });
+  assert.deepEqual(JSON.parse(seen.init.body), { session: { model: 'gpt-live-1.1' }, transport: { type: 'webrtc', sdp: 'v=0' } });
   assert.equal(ok.transport.sdp, 'answer');
   await assert.rejects(
     createLiveWebrtcSession({ apiKey: 'k', session: {}, sdp: 'v=0', fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'bad reasoning effort' } }) }) }),

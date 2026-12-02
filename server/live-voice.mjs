@@ -1,4 +1,4 @@
-// GPT-Live (gpt-live-1) voice sessions — OpenAI's full-duplex speech-to-speech model.
+// GPT-Live (gpt-live-1.1) voice sessions — OpenAI's full-duplex speech-to-speech model.
 //
 // GPT-Live only handles the spoken conversation; real work is "delegated" to a RESPONSES
 // backend: OpenAI runs a backend model with the box voice tools and the browser executes
@@ -27,7 +27,7 @@ const approxTokens = (s) => Math.ceil(String(s || '').length / 3.6);
 
 export function liveVoiceConfig(cfg) {
   return {
-    model: cfg('VOICE_LIVE_MODEL', 'gpt-live-1'),
+    model: cfg('VOICE_LIVE_MODEL', 'gpt-live-1.1'),
     voice: cfg('VOICE_LIVE_VOICE', cfg('VOICE_ASSISTANT_VOICE', 'marin')),
     backendModel: cfg('VOICE_LIVE_BACKEND_MODEL', 'gpt-6-luna'),
     backendReasoning: cfg('VOICE_LIVE_BACKEND_REASONING', 'low'),

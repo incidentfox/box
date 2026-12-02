@@ -9,7 +9,7 @@
 //   4. visibility → visible: a new session connects and the call resumes ("Resumed.")
 // Plus, on a live session: the mic track ends while hidden (iOS can end capture without killing
 // the session) → on return the engine re-acquires the mic and swaps it into the same sender.
-// Uses a real gpt-live-1 session (a few cents). Run against an ISOLATED test server (repo CLAUDE.md):
+// Uses a real gpt-live-1.1 session (a few cents). Run against an ISOLATED test server (repo CLAUDE.md):
 //   VO_BASE=http://127.0.0.1:17331 VO_TOKEN=… node scripts/voice-background-e2e.mjs
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
