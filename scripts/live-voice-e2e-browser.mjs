@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser E2E for GPT-Live voice (VOICE_ASSISTANT_MODE=live): real Chromium, a FAKE MIC that
-// speaks a Deepgram-TTS question into a real gpt-live-1 WebRTC session.
+// speaks a Deepgram-TTS question into a real gpt-live-1.1 WebRTC session.
 //   LV_SCENARIO=global  Voice screen → Responses delegation → box tool via /api/voice/tool
 //                       (run the server with VOICE_TOOLS_DRYRUN=1) → spoken answer.
 //   LV_SCENARIO=thread  a chat thread → full-screen voice → Responses delegation: one direct
@@ -11,7 +11,7 @@
 // Safe against prod: every /api/voice/tool call is routed through a guard that only lets
 // read-only tools reach the server; anything that would write gets a fake dry-run result.
 // Usage: VO_BASE=http://127.0.0.1:17321 VO_TOKEN=… LV_SCENARIO=thread node scripts/live-voice-e2e-browser.mjs
-// Costs a few cents (gpt-live-1 is $0.05/min plus backend tokens). Needs DEEPGRAM_API_KEY or VO_WAV.
+// Costs a few cents (gpt-live-1.1 is $0.05/min plus backend tokens). Needs DEEPGRAM_API_KEY or VO_WAV.
 
 import { createRequire } from 'node:module';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -116,7 +116,7 @@ if (SCENARIO === 'global') {
   const live = await page.waitForFunction(() => document.getElementById('voStatus')?.textContent === 'live', { timeout: 30000 }).then(() => true).catch(() => false);
   step('GPT-Live connected', live);
   const notice = await page.$$eval('.voBub.notice', (els) => els.map((e) => e.textContent).join(' | ')).catch(() => '');
-  step('session is gpt-live-1', /gpt-live-1/.test(notice), notice.slice(0, 120));
+  step('session is gpt-live-1.1', /gpt-live-1\.1/.test(notice), notice.slice(0, 120));
   const gotUser = await page.waitForSelector('.voBub.user', { timeout: 45000 }).then(() => true).catch(() => false);
   step('user speech transcribed', gotUser, gotUser ? (await page.$eval('.voBub.user', (e) => e.textContent)).slice(0, 90) : '');
   // A finished pill is ok / warn (part of the result failed, e.g. one calendar account) / fail.

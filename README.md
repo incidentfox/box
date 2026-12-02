@@ -348,7 +348,7 @@ that holds the box's controls.
 ### GPT-Live voice (default) — Voice screen + voice mode inside any chat
 
 `VOICE_ASSISTANT_MODE=live` (the default) runs voice on OpenAI's **GPT-Live**
-(`gpt-live-1`), a full-duplex speech-to-speech model: it listens while it speaks, handles
+(`gpt-live-1.1`), a full-duplex speech-to-speech model: it listens while it speaks, handles
 interruptions itself, and hands real work to a backend ("delegation"). Sessions last up to
 2 hours and cost $0.05/min plus backend tokens. The browser connects over WebRTC; the box
 exchanges the SDP offer at `POST /api/voice/live/session`, so the API key stays server-side

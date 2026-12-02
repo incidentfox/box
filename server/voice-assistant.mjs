@@ -3211,7 +3211,7 @@ ${voiceAutonomyPolicy()}
     }
   });
 
-  // GPT-Live (gpt-live-1): the browser posts its WebRTC SDP offer; we build the session
+  // GPT-Live (gpt-live-1.1): the browser posts its WebRTC SDP offer; we build the session
   // (instructions, history, Responses delegation with the box tools) and exchange it with
   // OpenAI. scope:'global' is the Voice screen; scope:'thread' voices one chat thread and
   // adds the client-handled ask_thread_agent tool (→ that thread's own agent).

@@ -450,7 +450,7 @@ function voClockTick() {
   const cost = (voUsage.atIn * VO_PRICES.atIn + voUsage.atInCached * VO_PRICES.atInCached
     + voUsage.txIn * VO_PRICES.txIn + voUsage.txInCached * VO_PRICES.txInCached
     + voUsage.atOut * VO_PRICES.atOut + voUsage.txOut * VO_PRICES.txOut) / 1e6;
-  const liveCost = voMode === 'live' ? (s / 60) * 0.05 : 0; // gpt-live-1: $0.05/min (backend tokens extra)
+  const liveCost = voMode === 'live' ? (s / 60) * 0.05 : 0; // gpt-live-1.1: $0.05/min (backend tokens extra)
   let label = (cost + liveCost) > 0.005 ? '$' + (cost + liveCost).toFixed(2) : '';
   if (voLatencies.length >= 2) {
     const sorted = [...voLatencies].sort((a, b) => a - b);
@@ -512,7 +512,7 @@ async function voStart() {
   voKeepAwake();
 }
 
-/* ---------- GPT-Live (gpt-live-1) mode ----------
+/* ---------- GPT-Live (gpt-live-1.1) mode ----------
  * Full-duplex speech-to-speech via public/live-voice.js. GPT-Live talks; a Responses
  * backend (configured server-side with the box tools) does the work, and every function
  * call it makes runs here through /api/voice/tool, exactly like the realtime path. */

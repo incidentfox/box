@@ -1,7 +1,7 @@
 /* GPT-Live client engine + box-tool runner — shared by the Voice screen (global scope) and
  * in-thread voice (public/thread-voice.js).
  *
- * Browser mic ↔ OpenAI gpt-live-1 over WebRTC. The box server creates the session from
+ * Browser mic ↔ OpenAI gpt-live-1.1 over WebRTC. The box server creates the session from
  * our SDP offer (POST /api/voice/live/session), so the API key never reaches the browser.
  * Events (transcripts, delegations, nested Responses events) arrive on the "oai-events"
  * data channel. GPT-Live is full duplex: it listens while it speaks, handles barge-in
