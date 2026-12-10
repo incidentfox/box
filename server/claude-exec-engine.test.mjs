@@ -31,7 +31,7 @@ const child = new EventEmitter();
 child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
 const events = [];
 const engine = new ClaudeExecEngine({ spawnImpl: () => child });
-engine.run({ sessionId: 'usage-test', isNew: true, cwd: '/tmp', teamWorkspace: '/tmp', onEvent: e => events.push(e) });
+engine.run({ sessionId: 'usage-test', isNew: true, cwd: '/tmp', teamWorkspace: '/tmp', teamUser: 'box-test', onEvent: e => events.push(e) });
 child.stdout.write(JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · out of usage credits" }] } }) + '\n');
 assert.equal(events[0].type, 'error');
 assert.match(events[0].message, /out of usage credits/);
