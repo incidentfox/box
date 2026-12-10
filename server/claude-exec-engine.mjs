@@ -14,6 +14,10 @@ export function buildClaudeArgs({ sessionId, prompt, settings = {}, isNew = fals
 
 function emitRecord(o, emit) {
   if (o.type === 'system' && o.subtype === 'init' && o.session_id) emit({ type: 'session', id: o.session_id });
+  if (o.isApiErrorMessage || (o.type === 'system' && o.subtype === 'api_error')) {
+    const text = (o.message?.content || []).filter(p => p.type === 'text').map(p => p.text).join(' ');
+    emit({ type: 'error', message: text || o.error?.message || o.message || 'Claude API error', error: o.error });
+  }
   if (o.type === 'assistant') for (const part of o.message && o.message.content || []) {
     if (part.type === 'text' && part.text) emit({ type: 'text', delta: part.text });
     if (part.type === 'tool_use') emit({ type: 'tool', id: part.id, name: part.name || 'Tool', input: JSON.stringify(part.input || {}), detail: part.input || {} });
