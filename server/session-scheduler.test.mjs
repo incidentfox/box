@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  armTaskFinisher, clearTaskFinisherFailureCount, codexCreditExhausted, DEFAULT_CONTINUE_MESSAGE, dueWakeups, normalizeAutoContinue,
+  armTaskFinisher, clearTaskFinisherFailureCount, usageLimitExhausted, DEFAULT_CONTINUE_MESSAGE, dueWakeups, normalizeAutoContinue,
   noteTaskFinisherActivity, recordTaskFinisherFailure, shouldRunTaskFinisher, stopTaskFinisher,
   taskFinisherStopRequested,
 } from './session-scheduler.mjs';
@@ -89,12 +89,14 @@ for (const error of [
   "You've hit your usage limit. Try again later.",
   'You have reached your usage limit', 'You exceeded your billing limit',
   'You exceeded your current quota, please check your plan and billing details',
+  "You've hit your 5-hour limit · resets 12:30am (UTC) · out of usage credits",
+  "You've hit your weekly limit · resets Friday", 'Usage depleted',
   'Out of credits', 'Insufficient credits', 'Credit balance exhausted',
   { error: { code: 'insufficient_quota', message: 'Check your plan' } },
   'usage_limit_reached', 'billing_hard_limit_reached',
-]) assert.equal(codexCreditExhausted(error), true, JSON.stringify(error));
+]) assert.equal(usageLimitExhausted(error), true, JSON.stringify(error));
 for (const error of ['', null, '429 Too many requests', 'rate_limit_exceeded',
   'Request timed out', 'model_not_found', 'You are approaching your usage limit',
-]) assert.equal(codexCreditExhausted(error), false, JSON.stringify(error));
+]) assert.equal(usageLimitExhausted(error), false, JSON.stringify(error));
 
 console.log('session scheduler ok');

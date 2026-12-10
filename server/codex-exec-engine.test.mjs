@@ -1,4 +1,5 @@
-import { codexCreditExhausted, armTaskFinisher, stopTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
+import { parseEntry } from './rc-engine.mjs';
+import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
 // Tests for buildCodexArgs — guards the variadic `-i/--image` ordering bug, where images placed
 // before the positional prompt made codex's variadic `-i` swallow the prompt (and the session id
 // on resume), so an image message silently vanished. Run: node server/codex-exec-engine.test.mjs
@@ -237,7 +238,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     stopTail() {}, codexUserParts: () => [], sessionIsGuest: () => false,
     codexOpeningTitle: (msg, _prompt, isNew) => ({ explicitTitle: isNew && !msg.titleGenerated ? (msg.title || '') : '', initialTitle: msg.title || '' }),
     codexEngine: { run() { throw Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG' }); } },
-    stopTaskFinisherOnCodexCreditError: () => false, cleanCodexError: String, codexAssistantParts: () => [], flushCodexAssistant() {},
+    stopTaskFinisherOnUsageError: () => false, cleanCodexError: String, codexAssistantParts: () => [], flushCodexAssistant() {},
     appendCodexMessage: (...args) => notes.push(args), ensureTail() {}, triggerAttentionUpdate() {},
     bcast: (_session, event) => events.push(event),
   };
@@ -259,10 +260,10 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
 {
   const source = readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
   const handler = source.slice(source.indexOf('function runCodexTurn('), source.indexOf('// Team Claude is intentionally separate'));
-  const guard = source.match(/function stopTaskFinisherOnCodexCreditError\(s, error\) \{[\s\S]*?\n\}/)[0];
+  const guard = source.match(/function stopTaskFinisherOnUsageError\(s, error\) \{[\s\S]*?\n\}/)[0];
   const appendHistory = source.slice(source.indexOf('function appendCodexMessage('), source.indexOf('function ensureTeamClaudeSession('));
   const flushHistory = source.slice(source.indexOf('function flushCodexAssistant('), source.indexOf('function ensureGeminiSession('));
-  const completionStart = source.indexOf('    if (s.sessionId && !s.canceled && !s.codexCreditBlocked)');
+  const completionStart = source.indexOf('    if (s.sessionId && !s.canceled && !s.usageBlocked)');
   assert.ok(completionStart > 0);
   const completion = source.slice(completionStart, source.indexOf('    s.inflight = null;', completionStart));
   for (const event of [
@@ -289,7 +290,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       cleanCodexError: String, codexAssistantParts: () => [], flushCodexAssistant() {},
       appendCodexMessage() {}, ensureTail() {}, triggerAttentionUpdate() {}, bcast() {},
       persist() { persisted++; }, queueView: s => s.queue,
-      codexCreditExhausted,
+      usageLimitExhausted,
       stopTaskFinisherForSession: (_id, state, reason) => { policy = stopTaskFinisher(policy, state, reason); },
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
       handleTaskFinisherFailureForSession: () => { policy = recordTaskFinisherFailure(policy); },
@@ -317,12 +318,12 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     assert.equal(session.queue[0], manual, 'manual messages are preserved exactly');
     assert.equal(persisted, 1, 'automatic queue removal is durable');
     // Provisional startup failures also stop their schedule; ordinary transient
-    // errors and other providers do not activate this Codex account guard.
+    // errors do not activate the account guard for either provider.
     session.sessionId = null; session.provKey = 'new-test';
-    assert.equal(context.stopTaskFinisherOnCodexCreditError(session, event), true);
-    assert.equal(context.stopTaskFinisherOnCodexCreditError(session, '429 Too many requests'), false);
+    assert.equal(context.stopTaskFinisherOnUsageError(session, event), true);
+    assert.equal(context.stopTaskFinisherOnUsageError(session, '429 Too many requests'), false);
     session.agent = 'claude';
-    assert.equal(context.stopTaskFinisherOnCodexCreditError(session, event), false);
+    assert.equal(context.stopTaskFinisherOnUsageError(session, event), true);
   }
 }
 
@@ -334,7 +335,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   const handler = source.slice(source.indexOf('function runCodexTurn('), source.indexOf('// Team Claude is intentionally separate'));
   const appendHistory = source.slice(source.indexOf('function appendCodexMessage('), source.indexOf('function ensureTeamClaudeSession('));
   const flushHistory = source.slice(source.indexOf('function flushCodexAssistant('), source.indexOf('function ensureGeminiSession('));
-  const completionStart = source.indexOf('    if (s.sessionId && !s.canceled && !s.codexCreditBlocked)');
+  const completionStart = source.indexOf('    if (s.sessionId && !s.canceled && !s.usageBlocked)');
   const completion = source.slice(completionStart, source.indexOf('    s.inflight = null;', completionStart));
   function run({ policy = armTaskFinisher(), outcome = 'empty', canceled = false, manual = false, partial = false } = {}) {
     const child = new EventEmitter();
@@ -360,7 +361,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       stopTail() {}, codexUserParts: () => [], sessionIsGuest: () => false,
       codexOpeningTitle: (msg, _prompt, isNew) => ({ explicitTitle: isNew && !msg.titleGenerated ? (msg.title || '') : '', initialTitle: msg.title || '' }),
       codexEngine: { run(options) { onEvent = options.onEvent; return child; } },
-      stopTaskFinisherOnCodexCreditError: () => false, cleanCodexError: String,
+      stopTaskFinisherOnUsageError: () => false, cleanCodexError: String,
       codexAssistantParts: parts => parts,
       loadCodex: () => JSON.parse(registry), saveCodex: state => { registry = JSON.stringify(state); },
       loadCodexMessages: () => JSON.parse(history), saveCodexMessages: (_id, rows) => { history = JSON.stringify(rows); },
@@ -440,7 +441,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       stopTail() {}, codexUserParts: () => [], sessionIsGuest: () => false,
       codexOpeningTitle: (msg, _prompt, isNew) => ({ explicitTitle: isNew && !msg.titleGenerated ? (msg.title || '') : '', initialTitle: msg.title || '' }),
       codexEngine: { run(options) { onEvent = options.onEvent; return child; } },
-      stopTaskFinisherOnCodexCreditError: () => false, cleanCodexError: String,
+      stopTaskFinisherOnUsageError: () => false, cleanCodexError: String,
       codexAssistantParts: () => [], flushCodexAssistant() {}, appendCodexMessage() {},
       ensureTail() {}, triggerAttentionUpdate() {}, bcast() {},
       killAgentProcess() { throw new Error('active turn must not be terminated'); },
@@ -523,3 +524,43 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
 }
 
 console.log('✅ codex-exec-engine.test.mjs passed');
+
+// Replay Claude's actual synthetic usage error through the JSONL parser, tail
+// handler and worker completion. Ordinary assistant prose must not stop a task.
+{
+  const source = readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
+  const guard = source.match(/function stopTaskFinisherOnUsageError\(s, error\) \{[\s\S]*?\n\}/)[0];
+  const handler = source.slice(source.indexOf('function onTailEvent('), source.indexOf('function scanRecentImages('));
+  const start = source.indexOf('    if (s.sessionId && !s.canceled && !s.usageBlocked)');
+  const completion = source.slice(start, source.indexOf('    s.inflight = null;', start));
+  for (const entry of [
+    { type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: {
+      stop_reason: 'stop_sequence', content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 12:30am (UTC) · out of usage credits" }],
+    } },
+    { type: 'system', subtype: 'api_error', error: { code: 'usage_limit_reached', message: 'Account unavailable' } },
+    { type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Usage depleted is the error this fix handles.' }] } },
+    { type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: {
+      stop_reason: 'stop_sequence', content: [{ type: 'text', text: '429 Too many requests' }],
+    } },
+  ]) {
+    const blocked = entry.isApiErrorMessage && entry.message.content[0].text.includes('5-hour') || entry.error?.code === 'usage_limit_reached';
+    let policy = armTaskFinisher();
+    const manual = { qid: 'manual', text: 'Keep this user request' };
+    const session = { agent: 'claude', sessionId: 'claude-test', curParts: [], curText: '', queue: [{ taskFinisherContinuation: true }, manual] };
+    const context = {
+      s: session, msg: { taskFinisherArm: true }, completedText: '', usageLimitExhausted,
+      stopTaskFinisherForSession: (_id, state, reason) => { policy = stopTaskFinisher(policy, state, reason); },
+      armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
+      taskFinisherStopRequested: () => false, persist() {}, bcast() {}, queueView: s => s.queue,
+      pushTextPart: (s, text) => s.curParts.push({ t: 'text', text }), contextForSession: () => ({}),
+    };
+    vm.createContext(context);
+    vm.runInContext(guard + '\n' + handler, context);
+    for (const ev of parseEntry(entry)) context.onTailEvent(session, ev);
+    vm.runInContext(completion, context);
+    assert.equal(policy.armed, !blocked, 'only provider quota failures disarm completion');
+    assert.equal(session.queue.includes(manual), true);
+    assert.equal(session.queue.some(m => m.taskFinisherContinuation), !blocked);
+    if (blocked) assert.equal(policy.failoverModel, null);
+  }
+}

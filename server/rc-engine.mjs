@@ -742,7 +742,7 @@ export function parseEntry(o) {
     const stop = o.message && o.message.stop_reason;
     if (Array.isArray(c)) {
       for (const b of c) {
-        if (b.type === 'text') out.push({ kind: 'text', text: b.text, uuid: o.uuid, ts: o.timestamp });
+        if (b.type === 'text') out.push({ kind: 'text', text: b.text, uuid: o.uuid, ts: o.timestamp, ...(o.isApiErrorMessage ? { apiError: o.error || true } : {}) });
         else if (b.type === 'thinking') out.push({ kind: 'thinking', text: b.thinking || '', uuid: o.uuid, ts: o.timestamp });
         else if (b.type === 'tool_use') out.push({ kind: 'tool', id: b.id, name: b.name, input: b.input, uuid: o.uuid, ts: o.timestamp });
       }
@@ -765,7 +765,7 @@ export function parseEntry(o) {
     let m = (o.error && o.error.message) || '';
     if (/overloaded/i.test(m)) m = 'Anthropic overloaded — retrying…';
     else m = ('API error: ' + m).slice(0, 160);
-    out.push({ kind: 'notice', text: m, uuid: o.uuid, ts: o.timestamp });
+    out.push({ kind: 'notice', text: m, uuid: o.uuid, ts: o.timestamp, apiError: o.error || true });
   } else if (o.type === 'system' && o.subtype === 'bridge_status' && o.url) {
     out.push({ kind: 'bridge', url: o.url, text: o.content || '', uuid: o.uuid, ts: o.timestamp });
   }

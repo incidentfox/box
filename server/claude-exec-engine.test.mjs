@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { buildClaudeArgs } from './claude-exec-engine.mjs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { ClaudeExecEngine, buildClaudeArgs } from './claude-exec-engine.mjs';
 
 const args = buildClaudeArgs({ sessionId: 'session-1', prompt: 'hello', settings: {}, isNew: true });
 assert.deepEqual(args.slice(0, 2), ['--bare', '--output-format']);
@@ -22,3 +24,15 @@ const sonnet = buildClaudeArgs({ sessionId: 'session-3', settings: { model: 'son
 assert.deepEqual(sonnet.slice(sonnet.indexOf('--model'), sonnet.indexOf('--model') + 2), ['--model', 'sonnet']);
 
 console.log('claude exec engine ok');
+
+// Provider-marked assistant errors must reach the scheduler even if the CLI's
+// final result is otherwise successful.
+const child = new EventEmitter();
+child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+const events = [];
+const engine = new ClaudeExecEngine({ spawnImpl: () => child });
+engine.run({ sessionId: 'usage-test', isNew: true, cwd: '/tmp', teamWorkspace: '/tmp', onEvent: e => events.push(e) });
+child.stdout.write(JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · out of usage credits" }] } }) + '\n');
+assert.equal(events[0].type, 'error');
+assert.match(events[0].message, /out of usage credits/);
+child.stdout.end();
