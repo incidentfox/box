@@ -62,6 +62,7 @@ import { registerVoiceAssistant } from './voice-assistant.mjs';
 import { slackConfigured } from './slack-context.mjs';
 import { cleanPathToken, createLocalFileResolver, FILE_SEARCH_EXT_RE } from './local-file-resolver.mjs';
 import { sortFsEntries } from './fs-entry-sort.mjs';
+import { completedAllClearWatchdog } from './watchdog-all-clear.mjs';
 import { acquireTurnAdmission, cancelWaitingTurnAdmission, canResetCodexActivity, createTurnLimiter, normalizeTurnLimit, queuedTurnBatchSize, turnAdmissionQid } from './turn-limiter.mjs';
 import * as team from './team.mjs';
 import {
@@ -719,6 +720,7 @@ function makeFileReadCache(fn) {
   return (file, ...rest) => cachedFileRead(cache, file, () => fn(file, ...rest));
 }
 const cachedCodexRolloutState = makeFileReadCache(codexRolloutState);
+const cachedAllClearWatchdog = makeFileReadCache(completedAllClearWatchdog);
 const SESSION_TITLE_MAX_BYTES = 512 * 1024; // 512KB — title is always in the first few lines
 function sessionTitle(file) {
   try {
@@ -2434,6 +2436,27 @@ function listSessions({ limit = 40, filter = 'all', workspace = 'personal', prin
   // recency window + ordering reflect real conversation, not heartbeat writes.
   const actTime = (f) => { const s = f && scan.get(f.id); return (s && s.lastTs) ? s.lastTs : (f ? f.mtime : 0); };
   items.sort((a, b) => actTime(b) - actTime(a));
+  if (!teamWorkspace && !guestWorkspace) {
+    const processedFile = join(STATE_DIR, 'watchdog-archived-results.json');
+    let processed = {};
+    try { processed = JSON.parse(readFileSync(processedFile, 'utf8')); } catch {}
+    if (!processed || typeof processed !== 'object' || Array.isArray(processed)) processed = {};
+    let changed = false;
+    for (const f of files) {
+      if (archived.has(f.id) || liveIds.has(f.id) || sessionInTeamWorkspaceOf(f)) continue;
+      const result = cachedAllClearWatchdog(f.file);
+      if (!result || processed[f.id] === result) continue;
+      archived.add(f.id);
+      archivedAt[f.id] = now;
+      processed[f.id] = result;
+      changed = true;
+    }
+    if (changed) {
+      writeJsonAtomic(processedFile, processed);
+      saveArchived(archived);
+      saveArchivedAt(archivedAt);
+    }
+  }
   const statusOf = (id) => archived.has(id) ? 'archived' : (RUNNING.has(id) || codexBusyIds.has(id)) ? 'working' : (scan.get(id) && scan.get(id).needsInput) ? 'needs_input' : liveIds.has(id) ? 'live' : 'idle';
   const byId = new Map(items.map((f) => [f.id, f]));
   const isAuto = (id) => isAutoFile((byId.get(id) || {}).file);
