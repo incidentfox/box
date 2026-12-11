@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TOKEN = 'astra-browser-smoke-token';
 const ARTIFACT = process.env.BOX_ASTRA_SCREENSHOT
-  || join(tmpdir(), 'box-gpt-6.1-sol-local.png');
+  || join(tmpdir(), 'box-gpt-6.3-astra-local.png');
 
 const reservePort = () => new Promise((resolvePort, reject) => {
   const socket = createServer();
@@ -49,11 +49,13 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const child = spawn(process.execPath, ['server/index.mjs'], {
   cwd: ROOT,
   env: {
-    ...process.env,
+    PATH: process.env.PATH,
+    BOX_HOST_SECRETS_FILE: '/dev/null',
+    BOX_TEAM: '0',
     HOME: tempHome,
     PORT: String(port),
     CC_AUTH_TOKEN: TOKEN,
-    CC_WORKSPACE: ROOT,
+    CC_WORKSPACE: tempHome,
     BOX_IGNORE_LOCAL_ENV: '1',
     BOX_SKIP_META_PROBE: '1',
     LINEAR_LOCAL: 'off',
@@ -76,37 +78,38 @@ try {
   await page.locator('#sheet:not(.hidden)').waitFor();
   await page.locator('.sheetRow').filter({ hasText: 'Codex' }).first().click();
   await page.locator('#chat:not(.hidden)').waitFor();
-  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.1 Sol · medium' }).waitFor();
+  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.3 Astra · medium' }).waitFor();
 
   await page.locator('#agentChip').click();
   await page.locator('.sheetRow').filter({ hasText: 'Current agent' }).click();
   await page.locator('#sheetInner h3').filter({ hasText: 'Codex model' }).waitFor();
 
-  const sol = page.locator('.sheetRow.sel').filter({ hasText: 'GPT-6.1 Sol' });
+  const sol = page.locator('.sheetRow.sel').filter({ hasText: 'GPT-6.3 Astra' });
   await sol.waitFor();
-  const modelLabel = (await sol.innerText()).split('\n').find((line) => line.includes('GPT-6.1 Sol'));
+  const modelLabel = (await sol.innerText()).split('\n').find((line) => line.includes('GPT-6.3 Astra'));
   if (await page.locator('.sheetRow').filter({ hasText: 'Maximum reasoning depth' }).count() !== 1) {
-    throw new Error('GPT-6.1 Sol Max effort option was not rendered exactly once');
+    throw new Error('GPT-6.3 Astra Max effort option was not rendered exactly once');
   }
   if (await page.locator('.sheetRow').filter({ hasText: 'Ultra' }).count() !== 1) {
-    throw new Error('GPT-6.1 Sol must render the supported Ultra effort');
+    throw new Error('GPT-6.3 Astra must render the supported Ultra effort');
   }
 
   const contextTitle = await page.locator('#contextMeter').getAttribute('title');
   if (!contextTitle?.includes('1,050,000')) {
-    throw new Error(`Expected GPT-6.1 Sol 1.05M context window, got ${JSON.stringify(contextTitle)}`);
+    throw new Error(`Expected GPT-6.3 Astra 1.05M context window, got ${JSON.stringify(contextTitle)}`);
   }
 
   // A fresh thread must use the configured default even after this chat chose an older model.
   await page.locator('.sheetRow').filter({ hasText: 'GPT-6 Sol' }).first().click();
   await page.locator('#agentLabel').filter({ hasText: 'GPT-6 Sol · medium' }).waitFor();
   await page.keyboard.press('Escape');
+  await page.screenshot({ path: ARTIFACT.replace(/\.png$/, '-retained-choice.png'), fullPage: true });
   await page.locator('#input').fill('/new');
   await page.locator('#sendBtn').click();
-  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.1 Sol · medium' }).waitFor();
+  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.3 Astra · medium' }).waitFor();
   // Wait for the subscribe sync and settings broadcast before asserting the label.
   await page.waitForTimeout(500);
-  if (await page.locator('#agentLabel').innerText() !== 'GPT-6.1 Sol · medium') {
+  if (await page.locator('#agentLabel').innerText() !== 'GPT-6.3 Astra · medium') {
     throw new Error('Fresh chat default changed after the server sync');
   }
 

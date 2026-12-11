@@ -58,7 +58,7 @@ function onTeamAccessLost() {
 // Keep in lock-step with the server's DEFAULT_SETTINGS (server/index.mjs) so the model
 // chip shows what a chat ACTUALLY runs with, not a stale guess.
 const DEFAULT_SETTINGS = {
-  codex: { model: 'gpt-6.1-sol', reasoningEffort: 'medium', sandbox: 'off', serviceTier: '', personality: '' },
+  codex: { model: 'gpt-6.3-astra', reasoningEffort: 'medium', sandbox: 'off', serviceTier: '', personality: '' },
   gemini: { model: 'gemini-3.5-flash' },
   experiential: { model: 'gpt-6-astra', reasoningEffort: 'high' },
   deepseek: { model: 'deepseek-v4-flash', reasoningEffort: 'high' },
@@ -79,7 +79,7 @@ const AGENT_LABEL = Object.fromEntries(Object.entries(AGENT_META).map(([k, v]) =
 const DEFAULT_CONTEXT_WINDOW = { codex: 258400, claude: 1000000, gemini: 1000000, experiential: 1050000, deepseek: 65536, agy: 1000000, mac: 258400 };
 function defaultContextWindow(agent) {
   const model = String(((cur.settings || {})[agent] || {}).model || '').toLowerCase();
-  if ((agent === 'codex' || agent === 'experiential' || agent === 'mac') && (!model || model === 'gpt-6-astra' || /^gpt-6\.[12]-(?:sol|astra|terra)$/.test(model) || model === 'gpt-6-sol' || model.startsWith('gpt-5.6'))) return 1050000;
+  if ((agent === 'codex' || agent === 'experiential' || agent === 'mac') && (!model || model === 'gpt-6-astra' || /^gpt-6\.[123]-(?:sol|astra|terra)$/.test(model) || model === 'gpt-6-sol' || model.startsWith('gpt-5.6'))) return 1050000;
   if (agent === 'claude') return (model === 'claude-opus-5-5' || /\[1m\]$/.test(model)) ? 1000000 : 200000;
   return DEFAULT_CONTEXT_WINDOW[agent];
 }
@@ -201,7 +201,9 @@ function routeFromLocation() {
   if (parts[0] === 'sessions') return { view: 'sessions', filter, workspace };
   return { view: 'sessions', filter: 'all', workspace };
 }
+let navigationSeq = 0;
 function navTo(state, { replace = false } = {}) {
+  navigationSeq++;
   if (navSuppress) return;                       // we're rendering a popped route — don't push
   const prev = history.state;
   // Closing a sheet by tapping its backdrop/row queues the sheet entry for removal.
@@ -218,6 +220,7 @@ function navTo(state, { replace = false } = {}) {
   try { history.pushState(state, '', routeUrl(state)); } catch {}
 }
 function renderRoute(s) {
+  navigationSeq++;
   navSuppress = true;
   try {
     if (!TOKEN) { show('login'); return; }
@@ -2412,7 +2415,8 @@ async function spawnIssueAgent(d, agent) {
   const seed = buildIssueDelegationPrompt(d, curIssueSessions, agent);
   const title = `${d.identifier}: ${d.title}`.slice(0, 60);
   setAgent(agent);
-  await openChat({ id: null, title, cwd: defaultCwd, agent });
+  const opened = await openChat({ id: null, title, cwd: defaultCwd, agent });
+  if (!opened || cur !== opened) return;
   enqueueText(seed, { title });
   toast(`Dispatching ${AGENT_LABEL[agent]} agent...`);
   await recordDelegation(d.identifier, { agent, kind: 'new', sessionTitle: title, key: cur.key });
@@ -2657,6 +2661,12 @@ async function openChat(s) {
   if (historyAbortController) historyAbortController.abort();
   const renderSeq = ++chatRenderSeq;
   disconnectChatWS(); // Never let the previous chat's stream update this chat while history loads.
+  if (!s.id && !s.settings) {
+    navTo({ view: 'chat', new: true, agent: s.agent, remote: !!(s.ep && s.ep.remote), team: !!(s.team || s.shared), workspace: s.workspace === 'team' || s.team || s.shared ? 'team' : 'personal' });
+    const navigationAtOpen = navigationSeq;
+    await loadModelCatalog(s.ep || LOCAL_EP);
+    if (renderSeq !== chatRenderSeq || navigationAtOpen !== navigationSeq) return;
+  }
   const key = s.id || ('new-' + Math.random().toString(16).slice(2, 10));
   const workspace = s.workspace === 'team' || s.team || s.shared ? 'team' : 'personal';
   rememberWorkspace(workspace);
@@ -2666,7 +2676,7 @@ async function openChat(s) {
   // that mean to carry settings forward (fork, branch, child) pass s.settings.
   // An existing chat (s.id) keeps cur.settings only as a placeholder until its own
   // settings arrive with the history load below.
-  cur = { id: s.id || null, key, cwd: s.cwd || defaultCwd, title: s.title || 'New chat', mode: 'normal', agent: s.agent || cur.agent || 'claude', category: s.category || '', archived: !!s.archived, favorite: !!s.favorite, parentId: s.parentId || null, parentTitle: s.parentTitle || '', settings: normalizeSettings(s.settings || (s.id ? cur.settings : null)), context: s.context || null, firstUser: null, hadHistory: !!s.id, workspace,
+  cur = { id: s.id || null, key, cwd: s.cwd || defaultCwd, title: s.title || 'New chat', mode: 'normal', agent: s.agent || cur.agent || 'claude', category: s.category || '', archived: !!s.archived, favorite: !!s.favorite, parentId: s.parentId || null, parentTitle: s.parentTitle || '', settings: (s.settings || s.id) ? normalizeSettings(s.settings || cur.settings) : newChatSettings(s.ep || LOCAL_EP), context: s.context || null, firstUser: null, hadHistory: !!s.id, workspace,
     // A chat opened from the Team screen runs on the HOST's box: every request and the
     // live socket for it must target that endpoint for as long as it stays open.
     ep: s.ep || null, shared: workspace === 'team', team: workspace === 'team', teamChat: [] };
@@ -2738,6 +2748,7 @@ async function openChat(s) {
   connectWS();
   refreshAttnBadge();
   refreshSessionModesSoon();
+  return cur;
 }
 
 async function renderLinearBar(inc, sessionId) {
@@ -4773,6 +4784,20 @@ function renderSuggest(items) {
 
 // Each endpoint owns its catalog: a remote box may have different CLI access.
 const modelCatalogs = new Map();
+function newChatSettings(ep) {
+  const settings = normalizeSettings();
+  const catalog = modelCatalogs.get(epUrl(ep, '/api/models'))?.data;
+  for (const provider of ['codex', 'claude']) {
+    const metadata = catalog?.[provider];
+    const model = (metadata?.allModels || metadata?.models || []).find((m) => m.id === metadata.defaultModel);
+    if (!model) continue;
+    const effortKey = provider === 'codex' ? 'reasoningEffort' : 'effort';
+    const effort = model.efforts.some((e) => e.id === 'medium') ? 'medium'
+      : model.efforts.some((e) => e.id === model.defaultEffort) ? model.defaultEffort : model.efforts[0]?.id || '';
+    settings[provider] = { ...settings[provider], model: model.id, [effortKey]: effort };
+  }
+  return settings;
+}
 function activeCatalog(provider, all = false) {
   const catalog = modelCatalogs.get(epUrl(cur.ep || LOCAL_EP, '/api/models'))?.data?.[provider];
   return (all ? catalog?.allModels || catalog?.models : catalog?.models) || [];
@@ -4804,10 +4829,11 @@ async function loadModelCatalog(ep) {
   return entry.pending;
 }
 const CODEX_MODELS = [
-  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', desc: 'Latest · coding and everyday work' },
-  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', desc: 'Latest · complex coding and professional work' },
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', desc: 'Default · complex coding and professional work' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', desc: 'Coding and everyday work' },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', desc: 'Complex coding and professional work' },
   { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', desc: 'Efficient visual and computer work' },
-  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', desc: 'Default · complex coding and agentic work' },
+  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', desc: 'Previous Sol model' },
   { id: 'gpt-6-sol', label: 'GPT-6 Sol', desc: 'Previous Sol model' },
   { id: 'gpt-6-astra', label: 'GPT-6 Astra', desc: 'Most capable GPT-6 model' },
   { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', desc: 'Strongest GPT-5.6 model' },
@@ -4853,7 +4879,7 @@ const codexEffortsForModel = (model, live = true) => {
   const discovered = live && typeof activeCatalog === 'function' ? activeCatalog('codex', true).find((m) => m.id === model) : null;
   if (discovered) return discovered.efforts;
   const m = String(model || '');
-  const deepest = (/^gpt-6(?:\.[12])?-(?:sol|astra|terra)$/.test(m)) ? (live ? 'ultra' : 'max') : (!m.startsWith('gpt-5.6') ? 'xhigh' : (/^gpt-5\.6-(sol|terra)/.test(m) ? 'ultra' : 'max'));
+  const deepest = (/^gpt-6(?:\.[123])?-(?:sol|astra|terra)$/.test(m)) ? (live ? 'ultra' : 'max') : (!m.startsWith('gpt-5.6') ? 'xhigh' : (/^gpt-5\.6-(sol|terra)/.test(m) ? 'ultra' : 'max'));
   return CODEX_EFFORTS.slice(0, CODEX_EFFORTS.findIndex((e) => e.id === deepest) + 1);
 };
 // Switching models can strand an effort the new model doesn't take (Sol on Ultra → 5.5).

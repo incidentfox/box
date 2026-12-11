@@ -1401,7 +1401,7 @@ const loadDelegations = () => { try { return JSON.parse(readFileSync(DELEG_FILE,
 const saveDelegations = (d) => { try { writeFileSync(DELEG_FILE, JSON.stringify(d, null, 2)); } catch {} };
 const latestDelegation = (arr) => (Array.isArray(arr) && arr.length) ? arr[arr.length - 1] : null;
 const DEFAULT_SETTINGS = {
-  codex: { model: 'gpt-6.1-sol', reasoningEffort: 'medium', sandbox: appCodexSandbox(), serviceTier: '', personality: '' },
+  codex: { model: 'gpt-6.3-astra', reasoningEffort: 'medium', sandbox: appCodexSandbox(), serviceTier: '', personality: '' },
   gemini: { model: 'gemini-3.5-flash' },
   experiential: { model: EXPERIENTIAL_MODEL, reasoningEffort: 'high' },
   deepseek: { model: DEEPSEEK_MODEL, reasoningEffort: DEEPSEEK_DEFAULT_EFFORT },
@@ -1452,7 +1452,7 @@ const DEFAULT_CONTEXT_WINDOWS = {
 function modelContextWindow(agent, model) {
   const m = String(model || '').toLowerCase();
   if (agent === 'codex' || agent === 'mac' || agent === 'experiential') {
-    if (!m || m === 'gpt-6-astra' || /^gpt-6\.[12]-(?:sol|astra|terra)$/.test(m) || m === 'gpt-6-sol' || m.startsWith('gpt-5.6')) return 1050000;
+    if (!m || m === 'gpt-6-astra' || /^gpt-6\.[123]-(?:sol|astra|terra)$/.test(m) || m === 'gpt-6-sol' || m.startsWith('gpt-5.6')) return 1050000;
     return DEFAULT_CONTEXT_WINDOWS.codex;
   }
   if (agent === 'gemini') return DEFAULT_CONTEXT_WINDOWS.gemini;
@@ -4017,13 +4017,25 @@ function agyAvailable() {
 // brain UI when they aren't configured. Safe to expose (no secrets).
 const LINEAR_ENABLED = !!((LINEAR_KEY_RAW || linearLite) && LINEAR_TEAM_ID);
 const modelCatalog = createModelCatalog({ stateDir: STATE_DIR, disabled: process.env.BOX_SKIP_META_PROBE === '1' });
+async function getModelCatalog() {
+  const catalog = await modelCatalog.get();
+  for (const provider of ['codex', 'claude']) {
+    const model = catalog[provider].allModels.find((m) => m.id === catalog[provider].defaultModel);
+    if (!model) continue;
+    const effortKey = provider === 'codex' ? 'reasoningEffort' : 'effort';
+    const effort = model.efforts.some((e) => e.id === 'medium') ? 'medium'
+      : model.efforts.some((e) => e.id === model.defaultEffort) ? model.defaultEffort : model.efforts[0]?.id || '';
+    DEFAULT_SETTINGS[provider] = { ...DEFAULT_SETTINGS[provider], model: model.id, [effortKey]: effort };
+  }
+  return catalog;
+}
+await getModelCatalog();
 if (process.env.BOX_SKIP_META_PROBE !== '1') {
-  setTimeout(() => modelCatalog.get().catch(() => {}), 5000).unref();
-  setInterval(() => modelCatalog.get().catch(() => {}), 3600000).unref();
+  setInterval(() => getModelCatalog().catch(() => {}), 3600000).unref();
 }
 app.get('/api/models', requireAuth, async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json(await modelCatalog.get());
+  res.json(await getModelCatalog());
 });
 app.get('/api/config', requireAuth, (req, res) => {
   // A guest gets a deliberately small config: the shared workspace instead of the box's
