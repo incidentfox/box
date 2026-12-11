@@ -3,6 +3,17 @@ import path from 'node:path';
 import { codexRpc } from './codex-app-server-client.mjs';
 import { discoverClaudeModels } from './claude-model-catalog.mjs';
 
+const generation = (id) => id?.match(/^(?:gpt-|claude-opus-)(\d+)(?:[.-](\d+))?/)?.slice(1).map((n) => Number(n || 0));
+const compareGeneration = (a, b) => a[0] - b[0] || a[1] - b[1];
+export function selectDefaultModel(provider, models, previous) {
+  const candidates = models.filter((m) => generation(m.id) && (provider === 'codex' ? m.isDefault === true && /^gpt-\d+(?:\.\d+)?(?:-[a-z]+)?$/.test(m.id) && !/(?:^|-)(?:mini|nano|preview|pro)(?:-|$)/.test(m.id) : /^claude-opus-\d+(?:[.-]\d+)?(?:\[1m\])?$/.test(m.id)))
+    .sort((a, b) => compareGeneration(generation(b.id), generation(a.id)));
+  const candidate = candidates[0]?.id;
+  if (!candidate) return previous;
+  if (previous && generation(previous) && compareGeneration(generation(candidate), generation(previous)) < 0) return previous;
+  return candidate;
+}
+
 export function recentModels(models, generations = 3) {
   const version = (m) => m.id.match(/(?:gpt-|claude-(?:opus|sonnet|haiku|fable)-)(\d+)(?:[.-](\d+))?/)?.slice(1).map((n) => Number(n || 0)) || null;
   const family = (m) => m.id.startsWith('claude-') ? m.id.split('-')[1] : 'gpt';
@@ -18,12 +29,17 @@ export function recentModels(models, generations = 3) {
   }).slice(0, generations));
   return models.filter((m) => !version(m) || groups.get(family(m)).includes(version(m).join('.')));
 }
-export async function discoverCodexModels(rpc = codexRpc) {
+export async function discoverCodexModels(rpc = codexRpc, { timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
   const models = [], seen = new Set();
   let cursor, pages = 0;
   do {
     if (++pages > 20) throw new Error('Codex catalog page limit exceeded');
-    const page = await rpc('model/list', { includeHidden: false, ...(cursor ? { cursor } : {}) });
+    let timer;
+    const page = await Promise.race([
+      rpc('model/list', { includeHidden: false, ...(cursor ? { cursor } : {}) }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Codex catalog timeout')), Math.max(0, deadline - Date.now())); }),
+    ]).finally(() => clearTimeout(timer));
     if (!Array.isArray(page?.data)) throw new Error('Invalid Codex model catalog');
     for (const m of page.data) {
       if (m.hidden || !m.model || seen.has(m.model)) continue;
@@ -31,6 +47,7 @@ export async function discoverCodexModels(rpc = codexRpc) {
       models.push({ id: m.model, label: m.displayName || m.model, desc: m.description || '',
         efforts: (m.supportedReasoningEfforts || []).map((e) => ({ id: e.reasoningEffort, label: e.reasoningEffort === 'xhigh' ? 'XHigh' : e.reasoningEffort[0].toUpperCase() + e.reasoningEffort.slice(1), desc: e.description || '' })),
         defaultEffort: m.defaultReasoningEffort,
+        isDefault: m.isDefault === true,
       });
     }
     if (page.nextCursor && seen.has(`cursor:${page.nextCursor}`)) throw new Error('Repeated Codex catalog cursor');
@@ -48,7 +65,10 @@ export function createModelCatalog({ stateDir, ttlMs = 3600000, discover = { cod
   const load = () => loaded ||= (async () => {
     try {
       const saved = JSON.parse(await readFile(file, 'utf8'));
-      for (const name of ['codex', 'claude']) if (validModels(saved[name]?.models) && Number.isFinite(saved[name].updatedAt)) providers[name] = saved[name];
+      for (const name of ['codex', 'claude']) if (validModels(saved[name]?.models) && Number.isFinite(saved[name].updatedAt)) {
+        const prior = saved[name].models.some((m) => m.id === saved[name].defaultModel) ? saved[name].defaultModel : undefined;
+        providers[name] = { ...saved[name], defaultModel: selectDefaultModel(name, saved[name].models, prior) };
+      }
     } catch {}
   })();
   async function refresh(name) {
@@ -58,7 +78,9 @@ export function createModelCatalog({ stateDir, ttlMs = 3600000, discover = { cod
         attempted[name] = now();
         const models = await discover[name]();
         if (!validModels(models)) throw new Error('Invalid catalog');
-        providers[name] = { models, updatedAt: now() };
+        const defaultModel = selectDefaultModel(name, models, providers[name]?.defaultModel);
+        if (defaultModel && !models.some((m) => m.id === defaultModel)) throw new Error('Default missing from refreshed catalog');
+        providers[name] = { models, defaultModel, updatedAt: now() };
       } catch { /* Preserve last successful catalog; never expose CLI stderr or credentials. */ }
       finally { delete pending[name]; }
     })();

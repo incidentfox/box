@@ -465,7 +465,14 @@ an expired catalog is requested. Menus show the latest three available generatio
 model already selected in a chat remains available for that chat. Models with an
 unrecognized version format remain visible so new naming schemes are not hidden.
 
-The last successful catalog is stored privately in `~/.cc-mobile/model-catalog.json`;
+New chats use the default advertised by Codex, or the newest available Claude Opus.
+A catalog refresh promotes that default only to an equal or newer numerical generation;
+it never downgrades a saved default. Medium reasoning remains the default when supported,
+otherwise Box uses an advertised supported effort. Opening a new chat waits for its own
+box's catalog, so an already-open browser picks up refreshed defaults too. Existing
+chats, forks with explicit settings, and manual selections keep their models.
+
+The last successful catalog and default are stored privately in `~/.cc-mobile/model-catalog.json`;
 temporary CLI or network failures preserve it. A bundled menu is available before
 the first successful discovery. Update the installed CLIs to discover newly supported
 models; CLI installation and scheduling remain host administration responsibilities.

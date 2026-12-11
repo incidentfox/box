@@ -49,7 +49,7 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const fixtureModel = (id, label, efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) => ({ id, label, efforts: efforts.map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) })), defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0] || '' });
 mkdirSync(join(tempHome, '.cc-mobile'));
 writeFileSync(join(tempHome, '.cc-mobile/model-catalog.json'), JSON.stringify({
-  codex: { updatedAt: Date.now(), models: [fixtureModel('gpt-6.2-sol', 'GPT-6.2 Sol'), fixtureModel('gpt-6.2-astra', 'GPT-6.2 Astra'), fixtureModel('gpt-6.1-sol', 'GPT-6.1 Sol'), fixtureModel('gpt-6-sol', 'GPT-6 Sol'), fixtureModel('gpt-5.6-sol', 'GPT-5.6 Sol')] },
+  codex: { updatedAt: Date.now(), models: [{ ...fixtureModel('gpt-6.3-astra', 'GPT-6.3 Astra'), isDefault: true }, fixtureModel('gpt-6.2-sol', 'GPT-6.2 Sol'), fixtureModel('gpt-6.2-astra', 'GPT-6.2 Astra'), fixtureModel('gpt-6.1-sol', 'GPT-6.1 Sol'), fixtureModel('gpt-6-sol', 'GPT-6 Sol'), fixtureModel('gpt-5.6-sol', 'GPT-5.6 Sol')] },
   claude: { updatedAt: Date.now(), models: [fixtureModel('claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high', 'xhigh', 'max']), fixtureModel('claude-test-9-1', 'Test model without effort', [])] },
 }));
 const child = spawn(process.execPath, ['server/index.mjs'], {
@@ -60,7 +60,8 @@ const child = spawn(process.execPath, ['server/index.mjs'], {
     HOME: tempHome,
     PORT: String(port),
     CC_AUTH_TOKEN: TOKEN,
-    CC_WORKSPACE: ROOT,
+    CC_WORKSPACE: tempHome,
+    BOX_TEAM: '0',
     BOX_IGNORE_LOCAL_ENV: '1',
     BOX_SKIP_META_PROBE: '1',
     LINEAR_LOCAL: 'off',
@@ -84,7 +85,7 @@ try {
   await page.locator('#sheet:not(.hidden)').waitFor();
   await page.locator('.sheetRow').filter({ hasText: 'Codex' }).first().click();
   await page.locator('#chat:not(.hidden)').waitFor();
-  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.1 Sol · medium' }).waitFor();
+  await page.locator('#agentLabel').filter({ hasText: 'GPT-6.3 Astra · medium' }).waitFor();
 
   await page.locator('#agentChip').click();
   await page.locator('.sheetRow').filter({ hasText: 'Current agent' }).click();
@@ -107,7 +108,7 @@ try {
   const cfg = await page.evaluate(() => cur.settings.claude);
   if (cfg.effort !== '') throw Error('Unsupported Claude effort was not cleared');
   const catalog = await fetch(baseUrl + '/api/models', { headers: { Authorization: 'Bearer ' + TOKEN } }).then(r => r.json());
-  if (catalog.codex.models.length !== 4 || catalog.codex.allModels.length !== 5) throw Error('Wrong visible/retained catalog');
+  if (catalog.codex.models.length !== 4 || catalog.codex.allModels.length !== 6) throw Error('Wrong visible/retained catalog');
   if ((await fetch(baseUrl + '/api/models')).status !== 401) throw Error('Catalog must require auth');
   mkdirSync(dirname(ARTIFACT), { recursive: true });
   await page.screenshot({ path: ARTIFACT, fullPage: true });
