@@ -453,14 +453,20 @@ body.bulkMode .sCardFront { cursor: pointer; }
 /* inline images in md() output (attention panel screenshots, etc.) */
 .mdImg { display: block; max-width: min(340px, 90vw); width: 100%; height: auto; border-radius: 10px; margin: 8px 0 4px; border: 1px solid var(--line); cursor: zoom-in; }
 .msg .body .mdImg { max-width: min(300px, 80vw); }
+.mdMedia { display: block; width: min(520px, 100%); margin: 8px 0; }
+.mdZoom { display: block; padding: 0; background: transparent; border: 0; border-radius: 10px; max-width: 100%; cursor: zoom-in; }
+.mdMedia .mdZoom .mdImg, .mdMedia video { display: block; margin: 0; border-radius: 10px; max-width: 100%; max-height: 65vh; object-fit: contain; }
+.mdMedia video { width: 100%; background: #111; }
+.mdMediaCaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.mdMediaCaption > span { overflow-wrap: anywhere; }
+.mdMediaCaption a { padding: 8px 0; }
+.mdMediaError, .mdMediaFailed :is(video, .mdZoom) { display: none; }
+.mdMediaFailed .mdMediaError { display: block; font-weight: 600; }
 .pathPreview { display: inline-flex; align-items: center; gap: 7px; max-width: min(360px, 88vw); padding: 7px 9px; margin: 4px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); cursor: pointer; vertical-align: middle; box-sizing: border-box; }
 .pathPreview:active { opacity: .72; }
 .pathPreviewIcon { flex: none; opacity: .65; width: 16px; height: 16px; display: grid; place-items: center; }
 .pathPreviewIcon svg { width: 16px; height: 16px; }
 .pathPreviewText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.pathPreviewImg { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 7px; }
-.pathPreviewImg img { display: block; max-width: min(300px, 80vw); max-height: 240px; width: auto; height: auto; object-fit: contain; border-radius: 8px; border: 1px solid var(--line); background: var(--subtle); }
-.pathPreviewImg .pathPreviewText { padding: 0 2px 1px; }
 .pathMissing { opacity: .62; }
 /* compact PDF reference in chat (tap → full viewer) */
 .pdfBadge { flex: none; font-size: 9px; font-weight: 800; letter-spacing: .03em; color: #fff; background: #d2433a; border-radius: 4px; padding: 2px 4px; line-height: 1.3; }
