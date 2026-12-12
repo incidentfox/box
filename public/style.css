@@ -494,12 +494,13 @@ body.bulkMode .sCardFront { cursor: pointer; }
 .umgFile { display: inline-flex; align-items: center; gap: 6px; background: var(--subtle-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; max-width: 220px; }
 .umgFile .umgFileIcon svg { width: 15px; height: 15px; color: var(--muted); }
 .umgFileName { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queueArea { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 8px; }
+.queueArea { max-height: 24vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 8px; }
 .qchip { display: flex; align-items: center; gap: 8px; background: var(--subtle-2); border: 1px solid var(--line); border-radius: 13px; padding: 9px 12px; cursor: pointer; }
 .qchip.running { opacity: .6; cursor: default; }
 .qchip .qcopy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
 .qchip .qt { min-width: 0; font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qchip .qstatus { color: var(--muted); font-size: 11.5px; line-height: 1.25; }
+.qchip .qstatus, #input::placeholder { color: color-mix(in srgb, var(--ink) 40%, var(--muted)); opacity: 1; }
+.qchip .qstatus { font-size: 11.5px; line-height: 1.25; }
 .qchip .qmode { font-size: 10px; font-weight: 700; color: var(--accent); text-transform: uppercase; flex: none; }
 .qchip .qcancel { flex: none; border: 0; background: transparent; color: #c7472b; padding: 7px 2px 7px 8px; font: 700 12.5px/1 -apple-system, "Inter", system-ui, sans-serif; cursor: pointer; }
 .qchip .qcancel:active { opacity: .55; }
@@ -511,7 +512,8 @@ body.bulkMode .sCardFront { cursor: pointer; }
 .attachRow img { width: 54px; height: 54px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
 .attachRow .x { position: absolute; top: -6px; right: -6px; background: #1a1a1a; color: #fff; width: 19px; height: 19px; border-radius: 50%; font-size: 12px; display: grid; place-items: center; }
 .inputWrap { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 8px 10px 6px; }
-#input { width: 100%; border: none; outline: none; resize: none; background: none; font-size: 16px; line-height: 1.5; min-height: 28px; max-height: 38vh; padding: 4px 4px; color: var(--ink); }
+.inputRow { display: flex; align-items: flex-start; gap: 6px; }
+#input { min-width: 0; width: 100%; border: none; outline: none; resize: none; background: none; font-size: 16px; line-height: 1.5; min-height: 28px; max-height: 38vh; padding: 4px 4px; color: var(--ink); }
 .toolsRow { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; }
 	.chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; max-width: 100%; white-space: nowrap; background: var(--subtle-2); border-radius: 16px; padding: 7px 11px; font-size: 13px; font-weight: 600; line-height: 1; color: var(--ink); }
 	.chip svg { width: 15px; height: 15px; }
@@ -543,9 +545,10 @@ body.bulkMode .sCardFront { cursor: pointer; }
 .iconbtn.send { background: var(--accent); color: #fff; }
 .iconbtn.send svg { width: 20px; height: 20px; }
 .iconbtn.send:disabled { opacity: .35; }
-.iconbtn.send.stop { background: #1d1b18; }
-.stopbtn { background: #1d1b18; color: #fff; }
-.stopbtn svg { width: 17px; height: 17px; }
+.stopbtn { display: flex; flex: none; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border-radius: 16px; background: var(--subtle-2); color: var(--ink); font-size: 13px; font-weight: 600; }
+.stopbtn span { display: flex; }
+.stopbtn svg { width: 14px; height: 14px; }
+.inputRow:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
 .iconbtn:active { filter: brightness(.93); }
 
 @media (max-width: 430px) {
