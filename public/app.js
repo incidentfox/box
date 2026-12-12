@@ -3308,14 +3308,14 @@ let attnLinear = true;   // Linear tab: show the INC issues this session touched
 function refreshButton() {
   const input = $('input');
   const btn = $('sendBtn');
-  const busy = running && !recording && !attnMode && !waitingState?.answerable;
+  const busy = running && !recording && !attnMode;
   // A second tap on Send must never cancel a turn. Stop has a separate target.
   const stop = $('stopBtn');
   const wasBusy = !stop.classList.contains('hidden');
   stop.classList.toggle('hidden', !busy);
   if (wasBusy !== busy && input.value) autoGrow();
   btn.disabled = recording || !(input.value.trim() || images.length);
-  btn.title = busy ? 'Queue after this reply' : 'Send';
+  btn.title = busy && !waitingState?.answerable ? 'Queue after this reply' : 'Send';
   btn.setAttribute('aria-label', btn.title);
   input.placeholder = recording ? 'Listening… speak freely' : attnMode ? 'Reply to your inbox…'
     : waitingState?.answerable ? 'Type your answer…' : cur.mode === 'bash' ? 'Run a command on the box…'

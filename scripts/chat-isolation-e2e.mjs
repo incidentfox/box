@@ -121,6 +121,11 @@ try {
       [['enqueue', agent, false, 'Please include the mobile screenshot.']]);
     assert(await page.locator('#inputWrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await page.screenshot({ path: '/tmp/box-followup-' + agent + '.png' });
+    await page.evaluate(() => { waitingState = { answerable: true }; refreshButton(); });
+    assert(await stop.isVisible());
+    assert.equal(await send.getAttribute('aria-label'), 'Send');
+    assert.equal(await page.locator('#input').getAttribute('placeholder'), 'Type your answer…');
+    await page.evaluate(() => { waitingState = null; refreshButton(); });
     await stop.click();
     assert.deepEqual(await page.evaluate(() => window.sent.map((m) => m.type)), ['enqueue', 'cancel']);
     await page.evaluate(() => {
