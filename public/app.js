@@ -591,8 +591,10 @@ if (desktopMq) {
 }
 
 /* ---------- markdown (compact, for chat bubbles) ---------- */
-const ABS_PATH_RE = /(^|[\s([])((?:~|\/(?:tmp|home|opt|var|run|mnt|Volumes|Users))[^\s<>"'`)]{2,})/g;
+const ABS_PATH_RE = /(^|[\s([])((?:sandbox:\/mnt\/data\/|~|\/(?:tmp|home|opt|var|run|mnt|Volumes|Users))[^\s<>"'`)]{2,})/g;
 const PREVIEW_IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|heic|heif|avif|tiff?)(?:[?#].*)?$/i;
+const PREVIEW_VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
+const mdAttr = value => esc(value).replace(/"/g, '&quot;');
 const PDF_EXT_RE = /\.pdf(?:[?#].*)?$/i;
 const LOCAL_PATH_RE = /^(~|\/(?:tmp|home|opt|var|run|mnt|Volumes|Users))(?:\/|$)/;
 // Extensions worth auto-linking when an agent mentions a *relative* path in chat. Deliberately
@@ -631,7 +633,7 @@ function decodePathMaybe(path) {
   unwrapMarkdownDestination();
   try { value = decodeURIComponent(value); } catch {}
   unwrapMarkdownDestination();
-  return value;
+  return value.replace(/^sandbox:(?=\/mnt\/data\/)/i, '');
 }
 function displayPath(path) {
   const home = (CFG && CFG.home) || '/home/factory';
@@ -645,7 +647,11 @@ const pathResolveKey = (path, cwd = (cur && cur.cwd) || '') => String(cwd || '')
 function cacheResolvedPath(raw, result, cwd = (cur && cur.cwd) || '') {
   const token = cleanPreviewPath(raw).path;
   if (!token) return;
-  const value = result && result.found && result.path ? { found: true, path: result.path } : { found: false };
+  // The resolver can return a same-named file from a different directory.
+  // Never substitute unrelated proof when the author supplied an absolute path.
+  const explicit = expandBoxPath(token);
+  const exact = !LOCAL_PATH_RE.test(explicit) || result?.path === explicit;
+  const value = exact && result && result.found && result.path ? { found: true, path: result.path } : { found: false };
   pathResolveCache.set(pathResolveKey(token, cwd), value);
   if (value.found) pathResolveCache.set(pathResolveKey(value.path, cwd), value);
 }
@@ -687,23 +693,16 @@ function collectLocalPathRefs(text) {
   const refs = [];
   const add = (p) => { const token = cleanPreviewPath(p).path; if (token) refs.push(token); };
   const s = String(text || '');
-  for (const m of s.matchAll(/\[([^\]]*)\]\(([^)\s]+)\)/g)) {
-    const href = decodePathMaybe(m[2].trim());
-    if (LOCAL_PATH_RE.test(expandBoxPath(href))) add(href);
-  }
-  for (const m of s.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) {
-    const src = decodePathMaybe(m[1].trim());
-    if (LOCAL_PATH_RE.test(expandBoxPath(src))) add(src);
-  }
-  ABS_PATH_RE.lastIndex = 0;
-  for (const m of s.matchAll(ABS_PATH_RE)) add(m[2]);
-  if ((cur && cur.cwd)) {
-    REL_FILE_RE.lastIndex = 0;
-    for (const m of s.matchAll(REL_FILE_RE)) add(m[2]);
-  }
-  for (const m of s.matchAll(/`([^`]+)`/g)) {
-    const raw = m[1].trim();
-    if (LOCAL_PATH_RE.test(expandBoxPath(raw)) || REL_FILE_LONE_RE.test(raw)) add(raw);
+  // Exclude link destinations from the bare-path scan. Spaces can otherwise
+  // enqueue a partial path and a second, unrelated basename lookup.
+  const plain = s.replace(/`([^`]+)`|!?\[[^\]\n]*\]\((<[^>\n]+>|[^)\n]+)\)/g, (_, code, dest) => {
+    const path = expandBoxPath(decodePathMaybe(code ?? dest));
+    if (LOCAL_PATH_RE.test(path) || (code && REL_FILE_LONE_RE.test(path))) add(path);
+    return ' ';
+  });
+  for (const m of plain.matchAll(ABS_PATH_RE)) add(expandBoxPath(decodePathMaybe(m[2])));
+  if (cur && cur.cwd) {
+    for (const m of plain.matchAll(REL_FILE_RE)) add(m[2]);
   }
   return refs;
 }
@@ -717,55 +716,84 @@ function messagePathRefs(m) {
 function rerenderResolvedMarkdown(paths) {
   const viewport = captureChatViewport();
   const names = (paths || []).map((p) => String(p).split('/').filter(Boolean).pop() || String(p));
-  const touches = (txt) => !paths || paths.some((p, i) => txt.includes(p) || (names[i] && txt.includes(names[i])));
+  const touches = (txt) => !paths || paths.some((p, i) => txt.includes(p) || (names[i] && txt.includes(names[i]))) ||
+    collectLocalPathRefs(txt).some(p => paths.includes(p));
   for (const el of document.querySelectorAll('.mdBlock')) {
-    if (el._rawMdText != null && el._rawMdText && touches(el._rawMdText)) el.innerHTML = md(el._rawMdText);
+    if (el._rawMdText != null && el._rawMdText && touches(el._rawMdText)) setMarkdown(el, md(el._rawMdText));
   }
   if (live && live.textEl && live.raw && touches(live.raw)) {
     liveMdCache = { cut: -1, html: '' };   // cached prefix may now render differently
-    live.textEl.innerHTML = md(live.raw);
+    setMarkdown(live.textEl, md(live.raw));
   }
   restoreChatViewport(viewport);
 }
-// One renderer for any local file reference in chat. Images preview inline; PDFs get a compact
-// "PDF · name" card (tap → full viewer); everything else is a file chip. All open via the
-// delegated .pathPreview click handler → openFile() → media viewer.
+// A streaming edit or another file resolving must not restart a playing video.
+// Patch only the branches containing a player, leaving identical nodes in place.
+function setMarkdown(el, html) {
+  if (!el.querySelector?.('video')) { el.innerHTML = html; return; }
+  const next = document.createElement('template');
+  next.innerHTML = html;
+  function update(parent, target) {
+    const children = [...target.childNodes];
+    children.forEach((node, i) => {
+      const old = parent.childNodes[i];
+      if (!old) parent.append(node);
+      else if (old.isEqualNode(node)) return;
+      else if (old.nodeName === node.nodeName && old.querySelector?.('video') && old.cloneNode().isEqualNode(node.cloneNode())) update(old, node);
+      else old.replaceWith(node);
+    });
+    while (parent.childNodes.length > children.length) parent.lastChild.remove();
+  }
+  update(el, next.content);
+}
+function mediaPreview(url, label, video, downloadUrl) {
+  const fail = "this.closest('.mdMedia').classList.add('mdMediaFailed')";
+  const media = video
+    ? `<video controls playsinline preload="metadata" aria-label="${mdAttr(label)}" src="${mdAttr(url)}" onerror="${fail}"></video>`
+    : `<button type="button" class="mdZoom" aria-label="Enlarge ${mdAttr(label)}"><img class="mdImg" src="${mdAttr(url)}" alt="${mdAttr(label)}" loading="lazy" decoding="async" onerror="${fail}"></button>`;
+  const action = downloadUrl
+    ? `<a download href="${mdAttr(downloadUrl)}" aria-label="Download ${mdAttr(label)}">Download</a>`
+    : `<a href="${mdAttr(url)}" target="_blank" rel="noopener">Open image</a>`;
+  return `<span class="mdMedia">${media}<span class="mdMediaError" role="status">Preview unavailable</span>` +
+    `<span class="mdMediaCaption"><span>${esc(label)}</span>${action}</span></span>`;
+}
 function filePreviewChip(absPath, label) {
   const expanded = expandBoxPath(absPath);
   const shown = label != null ? String(label) : displayPath(expanded);
-  const name = shown.split('/').filter(Boolean).pop() || shown;
-  if (PREVIEW_IMG_EXT_RE.test(expanded)) {
-    return `<span class="pathPreview pathPreviewImg" data-path="${esc(expanded)}" title="${esc(expanded)}">` +
-      `<img src="${esc(rawFileUrl(expanded))}" alt="${esc(name)}" loading="lazy" decoding="async" onerror="this.closest('.pathPreview').classList.add('pathMissing')">` +
-      `<span class="pathPreviewText">${esc(shown)}</span></span>`;
+  const video = PREVIEW_VIDEO_EXT_RE.test(expanded);
+  if (video || PREVIEW_IMG_EXT_RE.test(expanded)) {
+    return mediaPreview(rawFileUrl(expanded), shown, video, rawFileUrl(expanded, true));
   }
   if (PDF_EXT_RE.test(expanded)) {
-    return `<span class="pathPreview pathPreviewPdf" data-path="${esc(expanded)}" title="${esc(expanded)}">` +
+    return `<span class="pathPreview pathPreviewPdf" data-path="${mdAttr(expanded)}" title="${mdAttr(expanded)}">` +
       `<span class="pdfBadge">PDF</span><span class="pathPreviewText">${esc(shown)}</span></span>`;
   }
-  return `<span class="pathPreview" data-path="${esc(expanded)}" title="${esc(expanded)}">` +
+  return `<span class="pathPreview" data-path="${mdAttr(expanded)}" title="${mdAttr(expanded)}">` +
     `<span class="pathPreviewIcon">${ICONS.file}</span><span class="pathPreviewText">${esc(shown)}</span></span>`;
 }
 function pathPreviewHtml(rawPath) {
   const { path, suffix } = cleanPreviewPath(rawPath);
   if (!path || path.length < 3) return esc(rawPath || '');
-  const hit = verifiedPath(path);
-  return (hit ? filePreviewChip(hit, displayPath(path)) : path) + suffix;
+  const normalized = expandBoxPath(decodePathMaybe(path.replace(/&amp;/g, '&')));
+  const hit = verifiedPath(normalized);
+  return (hit ? filePreviewChip(hit, displayPath(normalized)) : path) + suffix;
 }
 function localPathLinkHtml(label, href) {
-  const path = expandBoxPath(decodePathMaybe(String(href || '')));
+  const path = expandBoxPath(decodePathMaybe(href));
   if (!LOCAL_PATH_RE.test(path)) return null;
   const lbl = String(label || '').trim();
   const hit = verifiedPath(path);
-  return hit ? filePreviewChip(hit, lbl || (path.split('/').filter(Boolean).pop() || path)) : (lbl || esc(displayPath(path)));
+  if (hit) return filePreviewChip(hit, lbl || path.split('/').pop() || path);
+  const unavailable = pathResolveCache.get(pathResolveKey(path))?.found === false;
+  return esc(lbl || displayPath(path)) + (unavailable ? ' (file unavailable)' : '');
 }
 // A lone backticked token that is just a file path → clickable chip instead of plain <code>.
 // Agents very often write paths in backticks (`output/report.pdf`); this makes those tappable.
 function lonePathChip(raw) {
   const s = String(raw == null ? '' : raw).trim();
-  if (!s || /\s/.test(s) || s.length < 3) return null;
-  const exp = expandBoxPath(s);
-  if (LOCAL_PATH_RE.test(exp)) { const hit = verifiedPath(exp); return hit ? filePreviewChip(hit, displayPath(s)) : null; }
+  if (!s || s.length < 3) return null;
+  const exp = expandBoxPath(decodePathMaybe(s));
+  if (LOCAL_PATH_RE.test(exp)) { const hit = verifiedPath(exp); return hit ? filePreviewChip(hit, displayPath(exp)) : null; }
   if (cur && cur.cwd && REL_FILE_LONE_RE.test(s)) { const hit = verifiedPath(s); return hit ? filePreviewChip(hit, s) : null; }
   return null;
 }
@@ -777,50 +805,36 @@ function md(src) {
   // Like esc() but won't double-encode existing HTML entities (&amp; &lt; &#123; etc.)
   const safeEsc = (t) => t.replace(/&(?![#a-zA-Z]\w*;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const inline = (t) => {
-    const codes = [];
-    // Stash code spans behind private-use sentinels so digit placeholder indices
-    // can't clash with real numbers in the text (dates, bill #s, counts).
-    t = safeEsc(t).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `${codes.length - 1}`; });
-    // images before links so ![ doesn't partially match the link regex
-    t = t.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
-      src = decodePathMaybe(src);
-      const isHttp = /^https?:\/\//i.test(src);
-      const looksImg = /\.(png|jpe?g|gif|webp|svg|bmp|heic|avif)(\?|#|$)/i.test(src);
-      // A non-image http(s) URL embedded as a "screenshot" (e.g. a dashboard webpage the
-      // status model mistook for an image) → render as a labelled link, not a broken <img>.
-      if (isHttp && !looksImg) return `<a href="${esc(src)}" target="_blank">${esc(alt || src)}</a>`;
-      // A relative/placeholder path (path/to/x.png — no leading slash) never resolves → its label.
-      if (!isHttp && !LOCAL_PATH_RE.test(src)) return alt ? esc(alt) : '';
-      const hit = isHttp ? src : verifiedPath(src);
-      if (!hit) return alt ? esc(alt) : esc(src);
-      const url = isHttp ? src : rawFileUrl(hit);
-      // onerror: a missing/stale file should vanish, not leave a broken-image placeholder box.
-      return `<img class="mdImg" src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.style.display='none'">`;
+    // Stash generated markup so path detection and emphasis never rewrite attributes.
+    const fragments = [];
+    const stash = html => `${fragments.push(html) - 1}`;
+    t = t.replace(/[]/g, '').replace(/`([^`]+)`|(!?)\[([^\]\n]*)\]\((<[^>\n]+>|[^)\n]+)\)/g, (_, code, image, label, dest) => {
+      if (code != null) return stash(lonePathChip(code) ?? `<code>${safeEsc(code)}</code>`);
+      const local = localPathLinkHtml(label, dest);
+      if (local != null) return stash(local);
+      const href = dest.trim().replace(/^<(.+)>$/, '$1');
+      const http = /^https?:\/\//i.test(href);
+      if (image && http && PREVIEW_IMG_EXT_RE.test(href)) return stash(mediaPreview(href, label || 'Image', false));
+      if (!http && (image || /^(?!mailto:|tel:)[^/?#]*:/i.test(href))) return stash(esc(label));
+      return stash(`<a href="${mdAttr(href)}" target="_blank" rel="noopener">${esc(label || href)}</a>`);
     });
-    t = t.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
-      href = decodePathMaybe(href);
-      const local = localPathLinkHtml(label, href);
-      if (local) return local;
-      return `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>`;
-    });
+    t = safeEsc(t);
     t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
     t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank">$2</a>');
-    t = t.replace(ABS_PATH_RE, (_, pre, path) => pre + pathPreviewHtml(path));
-    // Relative file mentions (output/report.pdf, report.csv) → resolve against the session cwd.
-    // Gated on a known cwd; the boundary prefix keeps it out of HTML attrs / URLs built above.
+    t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)"]+)/g, (_, pre, url) => pre + stash(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`));
+    t = t.replace(ABS_PATH_RE, (_, pre, path) => pre + stash(pathPreviewHtml(path)));
     if (cur && cur.cwd) t = t.replace(REL_FILE_RE, (m, pre, rel) => {
       const hit = verifiedPath(rel);
-      return hit ? pre + filePreviewChip(hit, rel) : pre + rel;
+      return hit ? pre + stash(filePreviewChip(hit, rel)) : pre + rel;
     });
-    return t.replace(/(\d+)/g, (_, n) => { const c = codes[+n] ?? ''; const chip = lonePathChip(c); return chip != null ? chip : `<code>${safeEsc(c)}</code>`; });
+    return t.replace(/(\d+)/g, (_, n) => fragments[+n] ?? '');
   };
   const isTableRow = (ln) => /^\|.+\|$/.test(ln.trim());
   const isSepRow  = (ln) => /^\|[-|: ]+\|$/.test(ln.trim());
   while (i < lines.length) {
     const ln = lines[i];
     // fenced code block
-    if (/^```/.test(ln)) { closeList(); const lang = ln.slice(3).trim(); const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; html += `<div class="codeWrap"><button type="button" class="codeCopy" aria-label="Copy code">${ICONS.copy}<span>Copy</span></button><pre><code${lang ? ` class="language-${esc(lang)}"` : ''}>${esc(buf.join('\n'))}</code></pre></div>`; continue; }
+    if (/^```/.test(ln)) { closeList(); const lang = ln.slice(3).trim(); const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; html += `<div class="codeWrap"><button type="button" class="codeCopy" aria-label="Copy code">${ICONS.copy}<span>Copy</span></button><pre><code${lang ? ` class="language-${mdAttr(lang)}"` : ''}>${esc(buf.join('\n'))}</code></pre></div>`; continue; }
     // horizontal rule
     if (/^[ ]{0,3}([-*_][ ]{0,2}){3,}$/.test(ln.trim()) && ln.trim().length >= 3) { closeList(); resetOrderedList(); html += '<hr>'; i++; continue; }
     // headings
@@ -3455,7 +3469,7 @@ function insertLiveImagePart(path, alt) {
   clearLoading();
   live.textEl.classList.remove('cursor');
   live.textEl._rawMdText = live.raw;
-  live.textEl.innerHTML = md(live.raw);
+  setMarkdown(live.textEl, md(live.raw));
   const card = imageDeliveryCard(path, alt || String(path).split('/').pop() || 'Generated image');
   live.textEl.insertAdjacentElement('afterend', card);
   live.raw = '';
@@ -3544,7 +3558,7 @@ function onServer(o) {
   else if (o.type === 'tool') {
     const viewport = captureChatViewport();
     if (!live) startAssistant(); clearLoading();
-    live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw);
+    live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
     const data = { input: o.detail }; (live.toolData = live.toolData || {})[o.id] = data;
     // Place the chip AFTER the text that preceded it. live.textEl holds the just-streamed
     // pre-tool text; inserting the chip BEFORE it pushed that text below the chip — so a
@@ -3677,7 +3691,7 @@ function onSync(o) {
       // mid-turn reconnect doesn't jam every message into one block.
       for (const p of o.curParts) {
         if (p.t === 'tool') {
-          live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw);
+          live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
           (live.toolData = live.toolData || {})[p.id] = { input: p.detail, result: p.result };
           // chip AFTER the preceding text segment (not before live.textEl) — keep real order
           const chip = toolChip(p.name, p.input || '', live.toolData[p.id]);
@@ -3685,12 +3699,12 @@ function onSync(o) {
           live.raw = ''; const nt = document.createElement('div'); nt.className = 'cursor mdBlock'; nt._rawMdText = ''; chip.insertAdjacentElement('afterend', nt); live.textEl = nt;
         } else if (p.t === 'image' && p.path) {
           insertLiveImagePart(p.path, p.alt);
-        } else if (p.t === 'text' && p.text) { clearLoading(); live.raw += p.text; live.copyText += p.text; live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw); }
+        } else if (p.t === 'text' && p.text) { clearLoading(); live.raw += p.text; live.copyText += p.text; live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); }
       }
     } else if (redraw) {
       // legacy fallback (server snapshot without curParts)
       (o.curTools || []).forEach((t) => { live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; live.body.insertBefore(toolChip(t.name, t.input || '', { input: t.detail, result: t.result }), live.textEl); const nt = document.createElement('div'); nt.className = 'cursor mdBlock'; nt._rawMdText = ''; live.body.appendChild(nt); live.textEl = nt; });
-      if (o.curText) { clearLoading(); live.raw = o.curText; live.copyText = o.curText; live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw); }
+      if (o.curText) { clearLoading(); live.raw = o.curText; live.copyText = o.curText; live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); }
     }
     running = true;
     // If the in-flight turn is parked on an AskUserQuestion (tool emitted, no result yet),
@@ -3727,7 +3741,7 @@ function renderLiveNow() {
   const viewport = captureChatViewport();
   lastLiveRenderAt = performance.now();
   live.textEl._rawMdText = live.raw;
-  live.textEl.innerHTML = liveMdHtml(live.raw);
+  setMarkdown(live.textEl, liveMdHtml(live.raw));
   restoreChatViewport(viewport);
 }
 function queueRender() {
@@ -3740,7 +3754,7 @@ function finishTurn(o) {
   pendingLiveActivity = null;
   if (live) {
     stopLiveProgress(live);
-    clearLoading(); live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw);
+    clearLoading(); live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
     if (o.canceled) { const s = document.createElement('div'); s.className = 'stoppedTag'; s.textContent = 'stopped'; live.body.appendChild(s); }
     const rawText = cleanCopyText(live.copyText || live.raw); const msgWrap = live.body.parentElement;
     if (msgWrap) {
@@ -4079,7 +4093,7 @@ function chooseWaiting(index, btn) {
 }
 function stopCurrent() {
   try { ws.send(JSON.stringify({ type: 'cancel', key: cur.key })); } catch {}
-  if (live) { clearLoading(); live.textEl.classList.remove('cursor'); if (live.raw) { live.textEl._rawMdText = live.raw; live.textEl.innerHTML = md(live.raw); } }
+  if (live) { clearLoading(); live.textEl.classList.remove('cursor'); if (live.raw) { live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); } }
   // The server owns the running state. Its canceled `done` is immediately followed by
   // `turn_start` when queued messages exist, so a local fallback must not mark that new
   // turn idle after it has already begun.
@@ -7055,11 +7069,14 @@ async function stopRec(useIt) {
 /* ---------- image lightbox / gallery ---------- */
 (function lightbox() {
   const lb = $('lightbox'), track = $('lbTrack'), count = $('lbCount');
-  let srcs = [];
+  let srcs = [], opener = null;
+  $('lbClose').setAttribute('aria-label', 'Close image');
   $('messages').addEventListener('click', (e) => {
-    const img = e.target.closest && e.target.closest('.umgs img, .pathPreviewImg img, .mdImg'); if (!img) return;
-    const all = [...$('messages').querySelectorAll('.umgs img, .pathPreviewImg img, .mdImg')];
+    const img = e.target.closest?.('.mdZoom')?.querySelector('img') || e.target.closest?.('.umgs img, .mdImg'); if (!img) return;
+    const all = [...$('messages').querySelectorAll('.umgs img, .mdImg')];
+    opener = img.closest('.mdZoom');
     openAt(all.map((i) => i.src), all.indexOf(img));
+    $('lbClose').focus({ preventScroll: true });
   });
   $('messages').addEventListener('click', (e) => {
     const card = e.target.closest && e.target.closest('.pathPreview');
@@ -7084,7 +7101,7 @@ async function stopRec(useIt) {
     lb.classList.remove('hidden'); paintIcons(lb);
     requestAnimationFrame(() => { track.scrollLeft = (idx || 0) * track.clientWidth; updateCount(); });
   }
-  function close() { lb.classList.add('hidden'); track.innerHTML = ''; track.classList.remove('nozoom'); }
+  function close() { lb.classList.add('hidden'); track.innerHTML = ''; track.classList.remove('nozoom'); opener?.focus({ preventScroll: true }); opener = null; }
   function nav(dir) {
     if (lb.classList.contains('hidden') || srcs.length < 2) return;
     const w = Math.max(1, track.clientWidth);

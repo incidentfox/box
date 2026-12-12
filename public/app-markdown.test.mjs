@@ -3,37 +3,23 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-const start = app.indexOf('function md(src) {');
+const start = app.indexOf('/* ---------- markdown');
 const end = app.indexOf('\n\n/* ---------- login ---------- */', start);
 assert.ok(start >= 0 && end > start, 'locate Markdown renderer');
 
-function render(input) {
+function render(input, resolved = {}, expectedRef = null) {
   const context = {
-    input, result: '', cur: null,
-    esc: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    LOCAL_PATH_RE: /^\//, ABS_PATH_RE: /$^/g, REL_FILE_RE: /$^/g,
-    verifiedPath: () => null, rawFileUrl: () => '', localPathLinkHtml: () => null,
-    pathPreviewHtml: (value) => value, filePreviewChip: () => '', lonePathChip: () => null,
-    ICONS: { copy: '<svg></svg>' },
-  };
-  vm.runInNewContext(`${app.slice(start, end)}\nresult = md(input);`, context);
-  return context.result;
-}
-
-function renderResolvedDestination(input) {
-  const markdownStart = app.indexOf('/* ---------- markdown');
-  const context = {
-    input, result: '', cur: { cwd: '' }, CFG: { home: '/home/factory' }, live: null,
-    document: { querySelectorAll: () => [] },
-    esc: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    LOCAL_PATH_RE: /^(~|\/(?:tmp|home|opt|var|run|mnt|Volumes|Users))(?:\/|$)/,
-    ABS_PATH_RE: /$^/g, REL_FILE_RE: /$^/g, REL_FILE_LONE_RE: /$^/g,
-    verifiedPath: () => null, rawFileUrl: () => '', localPathLinkHtml: null,
-    pathPreviewHtml: (value) => value, filePreviewChip: () => '', lonePathChip: () => null,
-    ICONS: { file: '' }, api: async () => ({ json: async () => ({ results: {} }) }),
+    input, resolved, result: '', cur: { cwd: '/home/factory' }, CFG: { home: '/home/factory' }, live: null,
+    esc: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    rawFileUrl: (path, dl) => `/api/raw?path=${encodeURIComponent(path)}${dl ? '&dl=1' : ''}`,
+    ICONS: { file: '', copy: '<svg></svg>' },
     setTimeout: () => 0, clearTimeout: () => {},
   };
-  vm.runInNewContext(`${app.slice(markdownStart, end)}\nresult = md(input);`, context);
+  vm.runInNewContext(`${app.slice(start, end)}
+    for (const [raw, path] of Object.entries(resolved)) cacheResolvedPath(raw, { found: !!path, path });
+    refs = collectLocalPathRefs(input);
+    result = md(input);`, context);
+  if (expectedRef) assert.ok(context.refs.includes(expectedRef), 'pre-resolve ' + expectedRef);
   return context.result;
 }
 
@@ -49,12 +35,42 @@ const reset = render('# A new section\n\n1. Fresh start');
 assert.match(reset, /<h1>A new section<\/h1><ol><li>Fresh start<\/li><\/ol>/);
 assert.doesNotMatch(reset, /<ol start=/);
 
-const absolutePathLink = renderResolvedDestination('[Download](</home/factory/.codex/generated_images/result.png>)');
+const absolutePathLink = render('[Download](</home/factory/.codex/generated_images/result.png>)');
 assert.equal(absolutePathLink, '<p>Download</p>');
 assert.doesNotMatch(absolutePathLink, /href|&lt;|&gt;/);
 
+for (const [markdown, path] of [
+  ['![Phone](sandbox:/mnt/data/screen%20one.png)', '/mnt/data/screen one.png'],
+  ['[Desktop](</tmp/test (1).jpg>)', '/tmp/test (1).jpg'],
+  ['`~/proof and test.webp`', '/home/factory/proof and test.webp'],
+  ['sandbox:/mnt/data/one%20two.png', '/mnt/data/one two.png'],
+  ['![Screen](~/proof & test.webp)', '/home/factory/proof & test.webp'],
+]) {
+  const html = render(markdown, { [path]: path }, path);
+  assert.match(html, /<button type="button" class="mdZoom"/);
+  assert.ok(html.includes('src="/api/raw?path=' + encodeURIComponent(path) + '"'));
+  assert.match(html, /<a download href="[^"]+&amp;dl=1"/);
+  assert.match(html, /Preview unavailable/);
+}
+for (const ext of ['mp4', 'webm', 'MOV']) {
+  const path = '/tmp/full demo.' + ext;
+  for (const prefix of ['!', '']) {
+    const html = render(prefix + '[Watch demo.mp4](' + path + ')', { [path]: path, 'demo.mp4': '/tmp/demo.mp4' }, path);
+    assert.equal(html.match(/<video controls playsinline preload="metadata"/g)?.length, 1);
+    assert.doesNotMatch(html, /<img|autoplay|pathPreview/);
+    assert.match(html, /<a download href="[^"]+&amp;dl=1"/);
+  }
+}
+assert.equal(render('[Demo](/tmp/x.mp4)', { '/tmp/x.mp4': '/elsewhere/x.mp4' }), '<p>Demo (file unavailable)</p>');
+assert.match(render('[Guide](/tmp/a.pdf)', { '/tmp/a.pdf': '/tmp/a.pdf' }), /pathPreviewPdf/);
+assert.match(render('[Docs](https:\/\/example.org/a%20b?q=1&x=2)'), /href="https:\/\/example.org\/a%20b\?q=1&amp;x=2"/);
+assert.equal(render('[blocked](javascript:alert)'), '<p>blocked</p>');
+const injected = render('![" onload="bad <b>](/tmp/x.png)', { '/tmp/x.png': '/tmp/x.png' });
+assert.doesNotMatch(injected, /<[^>]*" onload="|<b>/);
+assert.match(injected, /&quot; onload=&quot;bad &lt;b&gt;/);
+
 const fenced = render('Run this:\n\n```bash\n! echo "<ok>"\n```\n\nDone.');
-assert.match(fenced, /<div class="codeWrap"><button type="button" class="codeCopy" aria-label="Copy code"><svg><\/svg><span>Copy<\/span><\/button><pre><code class="language-bash">! echo &quot;&lt;ok&gt;&quot;<\/code><\/pre><\/div>/);
+assert.match(fenced, /<div class="codeWrap"><button type="button" class="codeCopy" aria-label="Copy code"><svg><\/svg><span>Copy<\/span><\/button><pre><code class="language-bash">! echo "&lt;ok&gt;"<\/code><\/pre><\/div>/);
 assert.equal(fenced.match(/class="codeCopy"/g).length, 1);
 
 // Clicking the button copies the block verbatim, through the clipboard API or the textarea fallback.
