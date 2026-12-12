@@ -194,14 +194,17 @@
   <div id="composer" class="composer">
     <button id="toBottom" class="tobottom hidden" title="scroll to latest" data-icon="arrow-down"></button>
     <div id="suggest" class="suggest hidden"></div>
-    <div id="queueArea" class="queueArea hidden"></div>
+    <div id="queueArea" role="status" class="queueArea hidden"></div>
     <div id="attachRow" class="attachRow hidden"></div>
     <!-- Shown only on the needs-attention page: makes the composer feel like a dedicated, safe
          reply box. The send button never becomes "stop" in this mode, so a reply can never
          interrupt the running session — it just gets delivered to it. -->
     <div id="attnComposeHint" class="attnComposeHint hidden">↩ Reply — delivered to your session, never stops it</div>
     <div id="inputWrap" class="inputWrap">
-      <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="enter"></textarea>
+      <div class="inputRow">
+        <textarea id="input" rows="1" aria-label="Message" placeholder="Message…" enterkeyhint="enter"></textarea>
+        <button id="stopBtn" class="stopbtn hidden" type="button" aria-label="Stop current reply"><span data-icon="stop" aria-hidden="true"></span>Stop</button>
+      </div>
       <div class="toolsRow">
 	        <button id="modeChip" class="chip"><span data-icon="code"></span><span id="modeLabel">normal</span></button>
 	        <button id="agentChip" class="chip agent"><span id="agentDot"></span><span id="agentLabel">Claude</span></button>
@@ -211,7 +214,6 @@
         <button id="attachBtn" class="iconbtn" title="attach" data-icon="paperclip"></button>
         <button id="threadVoiceBtn" class="iconbtn hidden" title="talk with this chat (voice mode)" data-icon="waveform"></button>
         <button id="micBtn" class="iconbtn" title="dictate" data-icon="mic"></button>
-        <button id="stopBtn" class="iconbtn stopbtn hidden" title="stop" data-icon="stop"></button>
         <button id="sendBtn" class="iconbtn send" title="send" disabled data-icon="send"></button>
       </div>
     </div>

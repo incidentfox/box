@@ -2879,6 +2879,14 @@ function compactDivider(text, ts) {
   if (text) { const body = document.createElement('div'); body.className = 'compactText'; body.textContent = text; d.appendChild(body); }
   return d;
 }
+// Box sends a short label over the socket and persists the full scheduler prompt.
+// Keep those nodes for history indices and live turn matching. Do not hide manual
+// Continue requests, custom reminders, attachments or the agent's response.
+function isAutoReminder(text) {
+  const s = String(text || '').trim();
+  return s === '↻ Automatic continuation reminder'
+    || /^This is an automated message\. Continue\. If done already, run the command `bash ~\/(?:\.cc-mobile\/autocontinue-bin\/)?stop\.sh(?: '[^'\r\n]+')?` to stop future automated continuation reminders and prevent going in a loop\.$/.test(s);
+}
 function buildHistElement(m) {
   m = (m && typeof m === 'object') ? m : { role: 'assistant', parts: [{ t: 'text', text: String(m || '') }] };
   if (m.compacted) {
@@ -2916,6 +2924,7 @@ function buildHistElement(m) {
   }
   rawText = rawText.trim();
   wrap.dataset.rawText = rawText;
+  if (role === 'user' && isAutoReminder(rawText) && !body.querySelector('.umgs')) wrap.classList.add('hidden');
   if (m.ts) wrap.dataset.ts = m.ts;   // stable key so "My messages" can jump to this exact message
   if (!rawText) wrap.classList.add('toolonly');   // tool-only step → no copy/timestamp footer (native-style)
   wrap.appendChild(body);
@@ -3297,17 +3306,20 @@ let recording = false;   // mic is recording (live transcription in progress)
 let attnMode = false;    // the needs-attention reply page is open → composer is Send-only (never Stop)
 let attnLinear = true;   // Linear tab: show the INC issues this session touched, or the global board queue
 function refreshButton() {
-  const hasText = !!($('input').value.trim() || images.length);
+  const input = $('input');
   const btn = $('sendBtn');
-  $('stopBtn').classList.add('hidden');   // merged into the one send/stop button
-  // On the needs-attention page the composer is a REPLY box: it must NEVER turn into a Stop
-  // button (the user was — rightly — afraid that tapping stop there would kill the running session).
-  // A reply is always Send-only; it gets queued and delivered to the session, stopping nothing.
-  if (running && !hasText && !recording && !attnMode) { // empty box while a turn runs → the button becomes Stop
-    btn.classList.add('stop'); btn.innerHTML = ICONS.stop; btn._painted = 1; btn.disabled = false; btn.dataset.act = 'stop';
-  } else {                                 // otherwise it's Send (queues if a turn is already running)
-    btn.classList.remove('stop'); btn.innerHTML = ICONS.send; btn._painted = 1; btn.disabled = recording || !hasText; btn.dataset.act = 'send';
-  }
+  const busy = running && !recording && !attnMode;
+  // A second tap on Send must never cancel a turn. Stop has a separate target.
+  const stop = $('stopBtn');
+  const wasBusy = !stop.classList.contains('hidden');
+  stop.classList.toggle('hidden', !busy);
+  if (wasBusy !== busy && input.value) autoGrow();
+  btn.disabled = recording || !(input.value.trim() || images.length);
+  btn.title = busy && !waitingState?.answerable ? 'Queue after this reply' : 'Send';
+  btn.setAttribute('aria-label', btn.title);
+  input.placeholder = recording ? 'Listening… speak freely' : attnMode ? 'Reply to your inbox…'
+    : waitingState?.answerable ? 'Type your answer…' : cur.mode === 'bash' ? 'Run a command on the box…'
+    : busy ? 'Queue a follow-up…' : 'Message…';
 }
 function updateSend() { refreshButton(); }
 
@@ -3337,7 +3349,7 @@ function showQueueCancelUndo() {
 }
 function renderQueue(items) {
   const area = $('queueArea'); area.innerHTML = '';
-  const all = items || [];
+  const all = (items || []).filter((q) => q.images?.length || !isAutoReminder(q.text));
   area.classList.toggle('hidden', all.length === 0);
   for (const q of all) {
     const imgs = Array.isArray(q.images) ? q.images : [];
@@ -3351,9 +3363,9 @@ function renderQueue(items) {
     if (imgs.length) { const th = el.querySelector('.qthumbs'); imgs.forEach((p) => { const im = document.createElement('img'); im.src = imgUrl(p); th.appendChild(im); }); }
     const queueText = q.text || (imgs.length ? `${imgs.length} image${imgs.length > 1 ? 's' : ''}` : '');
     el.querySelector('.qt').textContent = wakeFired ? queueText.replace(/^⏰ Scheduled wake-up/, '⏰ Wake-up fired') : queueText;
-    if (wakeFired) {
+    if (wakeFired || !q.running) {
       const status = document.createElement('span'); status.className = 'qstatus';
-      status.textContent = 'Waiting in queue for the current turn to finish';
+      status.textContent = wakeFired ? 'Waiting in queue for the current turn to finish' : 'Queued';
       el.querySelector('.qcopy').appendChild(status);
     }
     const cancel = el.querySelector('.qcancel');
@@ -3478,6 +3490,7 @@ function addUser(text, images, author) {
   lastUserRender = { text: text || '', at: Date.now() };
   const wrap = document.createElement('div'); wrap.className = 'msg user';
   wrap.dataset.rawText = text || '';
+  if (!images?.length && isAutoReminder(text)) wrap.classList.add('hidden');
   wrap.dataset.ts = new Date().toISOString();
   if (cur && cur.shared) applyAuthor(wrap, author);
   const body = document.createElement('div'); body.className = 'body';
@@ -3628,7 +3641,8 @@ function onSync(o) {
     // tail row` — but a Codex thread backed by a ROLLOUT file renders its in-flight turn as
     // ordinary history rows that carry no `live` flag, so all three failed on a mid-turn open
     // and the prompt was appended a SECOND time below the answer it had already produced.
-    const hasCurrentUser = !!lastUserEl && (lastUserEl.dataset.rawText || '') === (o.curUser || '');
+    const hasCurrentUser = !!lastUserEl && ((lastUserEl.dataset.rawText || '') === (o.curUser || '')
+      || (isAutoReminder(lastUserEl.dataset.rawText) && isAutoReminder(o.curUser)));
     // Whether to REDRAW that turn is a separate question. `curParts` only holds what the live
     // tail has seen, and the tail starts at the history cursor — so opening a session whose
     // turn began earlier gives an EMPTY snapshot while the durable transcript already holds
@@ -3939,7 +3953,6 @@ function clearWaitingCard() {
   const viewport = captureChatViewport();
   waitingState = null;
   document.querySelectorAll('.waitingCard').forEach((el) => el.remove());
-  $('input').placeholder = cur.mode === 'bash' ? 'Run a command on the box…' : 'Message…';
   refreshButton();
   restoreChatViewport(viewport);
 }
@@ -4036,7 +4049,6 @@ function renderWaiting(o) {
     card.appendChild(hint);
   }
   live.body.appendChild(card); restoreChatViewport(viewport);
-  if (o.answerable) $('input').placeholder = 'Type your answer…';
   refreshButton();
 }
 function chooseWaiting(index, btn) {
@@ -4073,7 +4085,7 @@ function stopCurrent() {
   // turn idle after it has already begun.
 }
 $('stopBtn').onclick = stopCurrent;
-$('sendBtn').onclick = () => { if ($('sendBtn').dataset.act === 'stop') stopCurrent(); else submit(); };
+$('sendBtn').onclick = submit;
 $('teamChatBtn').onclick = () => { teamChatOpen = !teamChatOpen; renderTeamChat(); };
 $('teamChatClose').onclick = () => { teamChatOpen = false; renderTeamChat(); };
 $('teamChatForm').onsubmit = (e) => { e.preventDefault(); sendTeamChat(); };
@@ -4100,7 +4112,7 @@ function autoGrow() { const t = $('input'); t.style.height = 'auto'; t.style.hei
 $('input').addEventListener('input', () => { autoGrow(); onType(); updateSend(); saveDraft(cur.key, $('input').value); });
 
 /* ---------- mode (normal / bash) ---------- */
-function setMode(m) { cur.mode = m; $('modeLabel').textContent = m; $('modeChip').title = m; $('modeChip').classList.toggle('bash', m === 'bash'); $('input').placeholder = m === 'bash' ? 'Run a command on the box…' : 'Message…'; }
+function setMode(m) { cur.mode = m; $('modeLabel').textContent = m; $('modeChip').title = m; $('modeChip').classList.toggle('bash', m === 'bash'); refreshButton(); }
 $('modeChip').onclick = () => openSheet('Mode', [
   { ic: '⌗', label: 'normal', sel: cur.mode === 'normal', desc: `Chat with ${agentLabel(cur.agent)}`, fn: () => setMode('normal') },
   // The server refuses bash from a guest. Offering the mode and then rejecting the command
@@ -4509,7 +4521,7 @@ function compactTranscript(messages, maxChars = 14000, maxMsgs = 28) {
   return out;
 }
 function visibleConversationText() {
-  const rows = [...$('messages').querySelectorAll('.msg.user, .msg.assistant')].map((m) => {
+  const rows = [...$('messages').querySelectorAll('.msg.user:not(.hidden), .msg.assistant')].map((m) => {
     const role = m.classList.contains('user') ? 'You' : agentLabel(cur.agent);
     const text = cleanCopyText(m.dataset.rawText || '');
     return text ? `${role}:\n${text}` : null;
@@ -4519,7 +4531,8 @@ function visibleConversationText() {
 async function loadUserMessages() {
   if (!cur.id) return [];
   const j = await (await api(`/api/sessions/${cur.id}/user-messages`)).json();
-  return (j.messages || []).map((m) => typeof m === 'string' ? { text: m, ts: null } : m);
+  return (j.messages || []).map((m) => typeof m === 'string' ? { text: m, ts: null } : m)
+    .filter((m) => m.images?.length || m.attachments?.length || !isAutoReminder(m.text));
 }
 async function copyUserMessages(preloaded) {
   if (!cur.id && !preloaded) { toast('No session yet'); return; }
@@ -5556,7 +5569,6 @@ function closeAttention() {
   $('attnPanel').classList.add('hidden'); $('messages').classList.remove('hidden');
   $('composer').classList.remove('attn-mode');
   $('attnComposeHint').classList.add('hidden');
-  $('input').placeholder = cur.mode === 'bash' ? 'Run a command on the box…' : 'Message…';
   refreshButton();
 }
 // Render one global inbox card (one needs-me Linear issue).
@@ -5662,7 +5674,6 @@ async function showAttention() {
   attnMode = true;
   $('composer').classList.add('attn-mode');
   $('attnComposeHint').classList.remove('hidden');
-  $('input').placeholder = 'Reply to your inbox…';
   refreshButton();
   paintIcons($('attnPanel'));
   try { $('input').focus(); } catch {}
@@ -6958,7 +6969,7 @@ async function startRec() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     sttStream = stream; recording = true; recPrefix = $('input').value; committedText = ''; partialText = '';
     pcmFrames = []; pcmSamples = 0;
-    $('recorder').classList.remove('hidden'); $('input').placeholder = 'Listening… speak freely';
+    $('recorder').classList.remove('hidden');
     const rt = $('recText'); if (rt) rt.textContent = 'Listening…';
     recT0 = Date.now(); recTimer = setInterval(() => { const s = Math.floor((Date.now() - recT0) / 1000); $('recTime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (s >= REC_MAX_SEC || pcmSamples * 2 >= REC_MAX_BYTES) { toast('mic limit reached — transcribing'); stopRec(true); } }, 250);
     refreshButton();

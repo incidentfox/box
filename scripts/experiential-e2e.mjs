@@ -137,13 +137,13 @@ try {
   const messages = page.locator('#messages');
   await send('keep goal alive');
   await messages.getByText('Experiential is ready. Synthetic project check passed.', { exact: true }).waitFor();
-  await page.locator('#sendBtn[data-act="send"]').waitFor();
+  await page.locator('#stopBtn').waitFor({ state: 'hidden' });
   const firstCall = JSON.parse(readFileSync(calls, 'utf8').trim().split('\n')[0]);
   assert.equal(firstCall.credential, true);
   process.kill(firstCall.pid, 0); // completed turn still has a supervised goal process
   await send('continue this conversation');
   await messages.getByText('Resumed the same Experiential conversation.', { exact: true }).waitFor();
-  await page.locator('#sendBtn[data-act="send"]').waitFor();
+  await page.locator('#stopBtn').waitFor({ state: 'hidden' });
   assert.throws(() => process.kill(firstCall.pid, 0));
   const invocations = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(invocations.length, 2);
@@ -165,15 +165,15 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: ARTIFACT.replace('desktop', 'mobile'), fullPage: true });
   await send('wait for stop');
-  await page.locator('#sendBtn[data-act="stop"]').waitFor();
+  await page.locator('#stopBtn').waitFor();
   await messages.getByText('synthetic waiting tool', { exact: false }).first().waitFor();
   const waiting = JSON.parse(readFileSync(calls, 'utf8').trim().split('\n').at(-1));
-  await page.locator('#sendBtn[data-act="stop"]').click();
-  await page.locator('#sendBtn[data-act="send"]').waitFor();
+  await page.locator('#stopBtn').click();
+  await page.locator('#stopBtn').waitFor({ state: 'hidden' });
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.throws(() => process.kill(waiting.pid, 0));
   await send('simulate quota');
-  await page.locator('#sendBtn[data-act="send"]').waitFor();
+  await page.locator('#stopBtn').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.body.textContent.includes('free_tier_requires_payment'));
   await page.reload({ waitUntil: 'networkidle' });
   await messages.getByText(/Experiential error:.*free_tier_requires_payment/).waitFor();

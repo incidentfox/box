@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { taskFinisherReminder } from '../server/task-finisher-stop.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tempHome = mkdtempSync(join(tmpdir(), 'box-chat-isolation-'));
@@ -15,7 +16,7 @@ const codexHome = join(tempHome, '.codex');
 const workspace = join(tempHome, 'workspace');
 const token = 'chat-isolation-test-token';
 const ids = ['00000000-0000-4000-8000-000000000041', '00000000-0000-4000-8000-000000000042'];
-const titles = ['Bay synthetic', 'Unused synthetic'];
+const titles = ['Bay synthetic', 'Review chat layout'];
 const prompts = ['BAY_ONLY_SYNTHETIC', 'UNUSED_ONLY_SYNTHETIC'];
 const now = new Date().toISOString();
 const rollouts = join(codexHome, 'sessions', '2026', '09', '28');
@@ -81,6 +82,63 @@ try {
   });
   assert.match(rejected.msg, /Chat changed/);
   socket.close();
+  // Exercise the real composer without starting an agent. The simulated socket
+  // captures outgoing messages and returns the server's queue projection.
+  for (const [agent, width] of [['codex', 1280], ['claude', 390]]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(({ agent, reminder }) => {
+      window.sent = [];
+      ws.send = (raw) => {
+        const msg = JSON.parse(raw);
+        if (['enqueue', 'cancel', 'dequeue'].includes(msg.type)) window.sent.push(msg);
+        if (msg.type === 'enqueue') onServer({ type: 'queue', queue: [
+          { qid: 'auto', text: '↻ Automatic continuation reminder' },
+          { ...msg, qid: 'manual' },
+        ] });
+      };
+      setAgent(agent);
+      const history = $('messages');
+      history.replaceChildren(buildHistElement({ role: 'user', text: 'Check the new chat layout.' }),
+        buildHistElement({ role: 'user', text: reminder, _idx: 1 }),
+        buildHistElement({ role: 'assistant', text: 'The desktop layout fits. I’ll check the phone view next.' }));
+      onServer({ type: 'turn_start', text: '↻ Automatic continuation reminder' });
+      onServer({ type: 'text', delta: 'Checking the composer at narrow widths…' });
+    }, { agent, reminder: taskFinisherReminder(ids[1]) });
+    const stop = page.locator('#stopBtn');
+    const send = page.locator('#sendBtn');
+    assert(await stop.isVisible());
+    assert(await send.isDisabled());
+    assert.equal(await page.locator('#messages .user:visible').count(), 1);
+    assert.equal(await page.locator('#messages [data-idx="1"].hidden').count(), 1);
+    assert.equal(await page.locator('#input').getAttribute('placeholder'), 'Queue a follow-up…');
+    await page.locator('#input').fill('Please include the mobile screenshot.');
+    await send.click();
+    assert(await send.isDisabled());
+    assert(await stop.isVisible());
+    assert.equal(await page.locator('.qchip').count(), 1);
+    assert.equal(await page.locator('.qstatus').innerText(), 'Queued');
+    assert.deepEqual(await page.evaluate(() => window.sent.map((m) => [m.type, m.agent, !!m.interrupt, m.text])),
+      [['enqueue', agent, false, 'Please include the mobile screenshot.']]);
+    assert(await page.locator('#inputWrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await page.screenshot({ path: '/tmp/box-followup-' + agent + '.png' });
+    await page.evaluate(() => { waitingState = { answerable: true }; refreshButton(); });
+    assert(await stop.isVisible());
+    assert.equal(await send.getAttribute('aria-label'), 'Send');
+    assert.equal(await page.locator('#input').getAttribute('placeholder'), 'Type your answer…');
+    await page.evaluate(() => { waitingState = null; refreshButton(); });
+    await stop.click();
+    assert.deepEqual(await page.evaluate(() => window.sent.map((m) => m.type)), ['enqueue', 'cancel']);
+    await page.evaluate(() => {
+      onServer({ type: 'idle' });
+      renderQueue([]);
+      addUser('/continue', []);
+      addUser('Continue', []);
+      addUser('↻ Automatic continuation reminder with extra text', []);
+    });
+    assert(await stop.isHidden());
+    assert.equal(await page.locator('#messages .user:visible').count(), 4);
+  }
+
   console.log(JSON.stringify({ ok: true, screenshot: '/tmp/box-chat-isolation.png' }));
 } finally {
   await browser?.close().catch(() => {});
