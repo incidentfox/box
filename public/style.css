@@ -459,7 +459,7 @@ body.bulkMode .sCardFront { cursor: pointer; }
 .mdMedia video { width: 100%; background: #111; }
 .mdMediaCaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 .mdMediaCaption > span { overflow-wrap: anywhere; }
-.mdMediaCaption a { padding: 8px 0; }
+.msg .body .mdMediaCaption a { display: inline-flex; align-items: center; min-height: 44px; flex: none; color: var(--ink); text-underline-offset: 3px; }
 .mdMediaError, .mdMediaFailed :is(video, .mdZoom) { display: none; }
 .mdMediaFailed .mdMediaError { display: block; font-weight: 600; }
 .pathPreview { display: inline-flex; align-items: center; gap: 7px; max-width: min(360px, 88vw); padding: 7px 9px; margin: 4px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); cursor: pointer; vertical-align: middle; box-sizing: border-box; }
