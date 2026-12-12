@@ -89,7 +89,7 @@ try {
   await page.locator('.compactDivider').nth(1).waitFor({ timeout: 10_000 });
   await page.waitForTimeout(500);
   assert.equal(await page.locator('.msg.user', { hasText: 'being continued' }).count(), 0, 'live summary is not a user bubble');
-  assert.equal(await page.locator('#sendBtn').getAttribute('data-act'), 'send', 'no never-ending turn spinner');
+  assert.equal(await page.locator('#stopBtn').isHidden(), true, 'no never-ending turn spinner');
   await page.locator('.compactDivider summary').nth(1).click();
   await page.locator('.compactDivider .compactText').nth(1).waitFor();
   await page.screenshot({ path: '/tmp/box-compact-summary.png', fullPage: false });
