@@ -1587,7 +1587,7 @@ function appendCodexMessage(id, role, text, extra = {}) {
   const message = { role, parts, ts: extra.ts || now };
   if (extra.qid) message.qid = extra.qid;
   if (extra.recovered) message.recovered = true;
-  if (extra.boxNotice === 'codex-incomplete') message.boxNotice = extra.boxNotice;
+  if (extra.boxNotice === 'codex-incomplete' || extra.boxNotice === 'codex-unstarted') message.boxNotice = extra.boxNotice;
   saveCodexMessages(id, [...loadCodexMessages(id, prev), message]);
   delete prev.messages;
   const plain = String(text || parts.filter((p) => p.t === 'text').map((p) => p.text).join(' ')).trim();
@@ -2710,7 +2710,24 @@ function claudeSessionHistory(id, file, before = null) {
 function mergeCodexIncompleteNotices(messages, sidecar) {
   const time = (row) => typeof row.ts === 'number' ? row.ts : Date.parse(row.ts || '');
   const firstTime = messages.map(time).find(Number.isFinite) ?? 0;
-  const notices = sidecar.filter((row) => row.boxNotice === 'codex-incomplete' && time(row) >= firstTime);
+  const notices = sidecar.filter((row, index) => {
+    if (!(time(row) >= firstTime)) return false;
+    if (row.boxNotice === 'codex-unstarted') return true;
+    if (row.boxNotice !== 'codex-incomplete') return false;
+    // Legacy, unowned empty-exit markers sometimes landed immediately after a
+    // saved final answer and before the next reminder. Require both histories
+    // to agree on that final answer. Never hide a prompt, partial or timeout.
+    const previous = sidecar[index - 1], next = sidecar[index + 1];
+    if (row.qid || row.parts?.length !== 1 || row.parts[0].text !== '⚠️ Codex exited without a response. Send again to retry.'
+      || previous?.role !== 'assistant' || !previous.turnId || previous.live
+      || next?.role !== 'user' || next.parts?.length !== 1 || next.parts[0].text !== '↻ Automatic continuation reminder'
+      || !(time(next) >= time(row) && time(next) - time(row) < 10_000)) return true;
+    const native = messages.findLast(message => time(message) <= time(row));
+    const gap = time(row) - Date.parse(native?.completion?.time);
+    const answer = native?.completion?.answer;
+    return !(native?.role === 'assistant' && gap >= 0 && gap <= 2000 && answer
+      && previous.parts?.at(-1)?.text?.trim() === answer);
+  });
   if (!notices.length) return messages;
   // Only Box-owned notices are absent from the native rollout. Never merge its
   // mirrored assistant/tool rows, which would duplicate or replace native output.
@@ -5881,13 +5898,14 @@ function combineQueued(batch) {
     titleGenerated: !!titledMessage.titleGenerated,
     taskFinisherArm: batch.some((m) => m.taskFinisherArm),
     taskFinisherContinuation: batch.some((m) => m.taskFinisherContinuation),
+    mixedContinuation: batch.some((m) => !m.taskFinisherContinuation),
   };
 }
 
 function codexUserQidPersisted(sessionId, qid) {
   if (!sessionId || !qid) return false;
   const rec = (loadCodex().sessions || {})[sessionId] || null;
-  return loadCodexMessages(sessionId, rec).some((message) => message && message.role === 'user' && message.qid === qid);
+  return loadCodexMessages(sessionId, rec).some((message) => message && message.role === 'user' && message.qid === qid && message.boxNotice !== 'codex-unstarted');
 }
 
 function prepareRecoveredMessage(s, message) {
@@ -6192,6 +6210,8 @@ function runCodexTurn(s, msg, resolve) {
   const userText = msg.displayText != null ? msg.displayText : (msg.text || '');
   const userParts = codexUserParts(userText, msg.images || []);
   const isNewCodexSession = !s.sessionId;
+  const automatic = msg.taskFinisherContinuation && !msg.taskFinisherArm && !msg.mixedContinuation;
+  let registered = false;
   const { explicitTitle, initialTitle } = codexOpeningTitle(msg, msg.text || userText, isNewCodexSession);
   if (isNewCodexSession && initialTitle) s.title = initialTitle;
   // PROVISIONAL REGISTRATION — make a brand-new Codex chat durable + visible the instant the user
@@ -6234,17 +6254,28 @@ function runCodexTurn(s, msg, resolve) {
     // incrementally below; this just clears the `live` flag — or writes it once for a
     // turn so short nothing flushed mid-stream.
     if (s.sessionId) {
+      // A resumed prompt is normally appended by thread.started. Preserve it
+      // when the process dies before registration and the worker clears inflight.
+      const unstarted = !registered && !isNewCodexSession && !s.canceled && !completed && !assistantParts.length;
+      if (unstarted && !automatic) {
+        appendCodexMessage(s.sessionId, 'user', userText, { parts: userParts, qid: msg.qid, recovered: !!msg.recovered, boxNotice: 'codex-unstarted' });
+      }
       flushCodexAssistant(s, { finalize: true });
       // A turn that errored out (e.g. model_not_found, rate limit) only ever bcast the error to the
       // live view — reopening the chat later showed silence. Persist a short note so the failure is
       // visible in history too.
-      if (lastError && !s.canceled) appendCodexMessage(s.sessionId, 'assistant', `⚠️ Codex error: ${lastError}`);
-      else if (!s.canceled && !completed) {
-        const warning = assistantParts.length
+      // A background retry has no user request to resend. Let the worker
+      // report its bounded retry and persist only the terminal failure.
+      const missedReminder = unstarted && automatic && !timedOut && !lastError;
+      const metadata = { boxNotice: 'codex-incomplete', qid: msg.qid || s.cxTurnId };
+      if (lastError && !s.canceled) appendCodexMessage(s.sessionId, 'assistant', `⚠️ Codex error: ${lastError}`, unstarted ? metadata : {});
+      else if (!s.canceled && !completed && (!missedReminder || msg.codexModelOverride)) {
+        const warning = missedReminder ? 'Automatic continuation failed to start after a retry.'
+          : assistantParts.length
           ? `Codex ${timedOut ? 'timed out' : 'exited'} before completing its response. Partial output was saved. Send again to retry.`
           : timedOut ? 'Codex timed out after 45 minutes without producing a response. Send again to retry.'
             : 'Codex exited without a response. Send again to retry.';
-        appendCodexMessage(s.sessionId, 'assistant', `⚠️ ${warning}`, { boxNotice: 'codex-incomplete' });
+        appendCodexMessage(s.sessionId, 'assistant', `⚠️ ${warning}`, metadata);
         bcast(s, { type: 'error', msg: warning });
       }
     } else if (s.provKey) {
@@ -6290,6 +6321,7 @@ function runCodexTurn(s, msg, resolve) {
     onEvent: (ev) => {
       lastEngineActivityAt = Date.now();
       if (ev.type === 'session' && ev.id) {
+        registered = true;
         const provKey = s.provKey || null;
         s.sessionId = ev.id; s.agent = 'codex';
         ALIAS.set(s.sessionId, s.key); addRunning(s.sessionId);
