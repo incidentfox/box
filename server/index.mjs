@@ -3668,9 +3668,6 @@ function armTaskFinisherForSession(id) {
   clearTaskFinisherStops(id);
   return updateTaskFinisher(id, (policy) => armTaskFinisher(policy));
 }
-function noteTaskFinisherActivityForSession(id) {
-  return updateTaskFinisher(id, (policy) => noteTaskFinisherActivity(policy));
-}
 function stopTaskFinisherForSession(id, state = 'stopped', reason = 'Stopped by user') {
   return updateTaskFinisher(id, (policy) => stopTaskFinisher(policy, state, reason));
 }
@@ -6055,8 +6052,14 @@ async function runWorker(s) {
         if (s.lastTurnError) {
           handleTaskFinisherFailureForSession(s.sessionId, s.lastTurnError);
         } else {
-          updateTaskFinisher(s.sessionId, clearTaskFinisherFailureCount);
-          noteTaskFinisherActivityForSession(s.sessionId);
+          const didWork = s.curParts.some(part => part?.t === 'tool' || part?.t === 'image');
+          updateTaskFinisher(s.sessionId, (policy) => {
+            if (!policy.armed) return policy;
+            const cleared = clearTaskFinisherFailureCount(policy);
+            return didWork
+              ? noteTaskFinisherActivity(cleared)
+              : stopTaskFinisher(cleared, 'stopped', 'No tool or image activity during automatic continuation');
+          });
         }
       }
     }

@@ -1,6 +1,6 @@
 import { parseCodexRollout } from './codex-rollout-history.mjs';
 import { parseEntry } from './rc-engine.mjs';
-import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
+import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, noteTaskFinisherActivity, shouldRunTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
 // Tests for buildCodexArgs — guards the variadic `-i/--image` ordering bug, where images placed
 // before the positional prompt made codex's variadic `-i` swallow the prompt (and the session id
 // on resume), so an image message silently vanished. Run: node server/codex-exec-engine.test.mjs
@@ -341,7 +341,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   const flushHistory = source.slice(source.indexOf('function flushCodexAssistant('), source.indexOf('function ensureGeminiSession('));
   const completionStart = source.indexOf('    if (s.sessionId && !s.canceled && !s.usageBlocked)');
   const completion = source.slice(completionStart, source.indexOf('    s.inflight = null;', completionStart));
-  function run({ policy = armTaskFinisher(), outcome = 'empty', canceled = false, manual = false, partial = false } = {}) {
+  function run({ policy = armTaskFinisher(), outcome = 'empty', canceled = false, manual = false, mixed = false, partial = false } = {}) {
     const child = new EventEmitter();
     child.exitCode = null; child.signalCode = null;
     let onEvent, timeout;
@@ -355,7 +355,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     const partialParts = [{ t: 'text', text: 'Partial progress' }, { t: 'tool', name: 'shell', output: 'Synthetic tool output' }];
     const queued = { qid: 'manual-queued', text: 'Keep this queued message' };
     const session = { sessionId: 'test-existing', agent: 'codex', cwd: '/tmp', canceled, lastTurnError: '',
-      curParts: partial ? partialParts : [], queue: [queued] };
+      curTools: [{ name: 'previous' }], curParts: partial ? partialParts : [], queue: [queued] };
     const terminated = [];
     const context = {
       CODEX_TURN_SEQ: 0, CODEX_TURN_TIMEOUT_MS: 1000, DEFAULT_SETTINGS: { codex: {} },
@@ -377,8 +377,8 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
       handleTaskFinisherFailureForSession: () => { policy = recordTaskFinisherFailure(policy); },
       updateTaskFinisher: (_id, update) => { policy = update(policy); },
-      clearTaskFinisherFailureCount, noteTaskFinisherActivityForSession() {},
-      s: session, msg: manual ? { taskFinisherArm: true } : { taskFinisherContinuation: true }, completedText: '',
+      clearTaskFinisherFailureCount, noteTaskFinisherActivity, stopTaskFinisher,
+      s: session, msg: { taskFinisherArm: manual || mixed, taskFinisherContinuation: !manual }, completedText: '',
     };
     vm.createContext(context);
     vm.runInContext(appendHistory + flushHistory + handler, context);
@@ -391,7 +391,8 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     };
     context.runCodexTurn(session, { ...context.msg, text: 'test', qid: 'test', codexModelOverride: policy.failoverModel }, () => resolved++);
     if (partial) context.flushCodexAssistant(session, { finalize: false });
-    if (outcome === 'completed') onEvent({ type: 'turn_end' });
+    if (outcome === 'text') session.curParts.push({ t: 'text', text: 'Already finished' });
+    if (outcome === 'completed' || outcome === 'text') onEvent({ type: 'turn_end' });
     else if (outcome === 'timeout') { now = 1000; timeout(); }
     child.emit('close');
     assert.equal(resolved, 1, 'late close must not complete the same turn twice');
@@ -404,7 +405,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       assert.deepEqual(reloaded[0].parts, partialParts, 'reloaded history preserves exact partial text and tool output');
       assert.equal(reloaded[0].live, undefined, 'the original live row is finalized in place');
     }
-    assert.equal(reloaded.filter(row => row.role === 'assistant').length, Number(partial) + notes.length, 'warnings persist separately without duplicating partial output');
+    assert.equal(reloaded.filter(row => row.role === 'assistant').length, Number(partial || outcome === 'text') + notes.length, 'warnings persist separately without duplicating partial output');
     if (notes.length) {
       assert.equal(reloaded.at(-1).parts[0].text, notes[0][2], 'the warning survives history reload');
       assert.equal(reloaded.at(-1).boxNotice, 'codex-incomplete');
@@ -475,6 +476,15 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   assert.equal(completed.session.lastTurnError, '', 'explicit completion may have no assistant text');
   assert.equal(completed.policy.consecutiveFailureCount, 0);
   assert.equal(completed.policy.failoverModel, null);
+  assert.equal(shouldRunTaskFinisher({ policy: completed.policy }).due, false, 'empty success cannot loop');
+  const sent = { ...armTaskFinisher(), state: 'continuing', continuationCount: 1 };
+  const textOnly = run({ outcome: 'text', policy: sent });
+  assert.equal(textOnly.policy.armed, false, 'a text-only reminder response stops the loop');
+  assert.equal(textOnly.policy.enabled, true, 'automatic reminders stay enabled for the next task');
+  const mixed = run({ mixed: true, outcome: 'completed', policy: textOnly.policy });
+  assert.equal(shouldRunTaskFinisher({ policy: mixed.policy }).due, true, 'user work in a merged turn re-arms reminders');
+  const toolWork = run({ outcome: 'completed', partial: true, policy: sent });
+  assert.equal(shouldRunTaskFinisher({ policy: toolWork.policy }).due, true, 'tool work allows another reminder');
   for (const partial of [false, true]) {
     const successful = run({ outcome: 'completed', partial });
     assert.equal(successful.notes.length, 0);

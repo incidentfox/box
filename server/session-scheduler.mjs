@@ -86,7 +86,7 @@ export function taskFinisherStopRequested(text) {
 
 export function shouldRunTaskFinisher({ policy, now = new Date(), busy = false } = {}) {
   const normalized = normalizeAutoContinue(policy);
-  if (!normalized.enabled || !normalized.armed || busy) return { due: false, policy: normalized };
+  if (!normalized.enabled || !normalized.armed || busy || normalized.state === 'continuing') return { due: false, policy: normalized };
   return { due: true, policy: normalized };
 }
 
