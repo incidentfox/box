@@ -1,6 +1,6 @@
 import { parseCodexRollout } from './codex-rollout-history.mjs';
 import { parseEntry } from './rc-engine.mjs';
-import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
+import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, noteTaskFinisherActivity, shouldRunTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
 // Tests for buildCodexArgs — guards the variadic `-i/--image` ordering bug, where images placed
 // before the positional prompt made codex's variadic `-i` swallow the prompt (and the session id
 // on resume), so an image message silently vanished. Run: node server/codex-exec-engine.test.mjs
@@ -377,7 +377,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
       handleTaskFinisherFailureForSession: () => { policy = recordTaskFinisherFailure(policy); },
       updateTaskFinisher: (_id, update) => { policy = update(policy); },
-      clearTaskFinisherFailureCount, noteTaskFinisherActivityForSession() {},
+      clearTaskFinisherFailureCount, noteTaskFinisherActivity, stopTaskFinisher, noteTaskFinisherActivityForSession() {},
       s: session, msg: manual ? { taskFinisherArm: true } : { taskFinisherContinuation: true }, completedText: '',
     };
     vm.createContext(context);
@@ -391,7 +391,8 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     };
     context.runCodexTurn(session, { ...context.msg, text: 'test', qid: 'test', codexModelOverride: policy.failoverModel }, () => resolved++);
     if (partial) context.flushCodexAssistant(session, { finalize: false });
-    if (outcome === 'completed') onEvent({ type: 'turn_end' });
+    if (outcome === 'text') session.curParts.push({ t: 'text', text: 'Already finished' });
+    if (outcome === 'completed' || outcome === 'text') onEvent({ type: 'turn_end' });
     else if (outcome === 'timeout') { now = 1000; timeout(); }
     child.emit('close');
     assert.equal(resolved, 1, 'late close must not complete the same turn twice');
@@ -475,6 +476,13 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   assert.equal(completed.session.lastTurnError, '', 'explicit completion may have no assistant text');
   assert.equal(completed.policy.consecutiveFailureCount, 0);
   assert.equal(completed.policy.failoverModel, null);
+  assert.equal(shouldRunTaskFinisher({ policy: completed.policy }).due, false, 'empty success cannot loop');
+  const sent = { ...armTaskFinisher(), state: 'continuing', continuationCount: 1 };
+  const textOnly = run({ outcome: 'text', policy: sent });
+  assert.equal(textOnly.policy.armed, false, 'a text-only reminder response stops the loop');
+  assert.equal(textOnly.policy.enabled, true, 'automatic reminders stay enabled for the next task');
+  const toolWork = run({ outcome: 'completed', partial: true, policy: sent });
+  assert.equal(shouldRunTaskFinisher({ policy: toolWork.policy }).due, true, 'tool work allows another reminder');
   for (const partial of [false, true]) {
     const successful = run({ outcome: 'completed', partial });
     assert.equal(successful.notes.length, 0);
