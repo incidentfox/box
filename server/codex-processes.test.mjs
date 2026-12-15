@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { procLinesFor } from './proc-table.mjs';
-import { armTaskFinisher, recordTaskFinisherFailure, shouldRunTaskFinisher } from './session-scheduler.mjs';
+import { armTaskFinisher, recordTaskFinisherFailure, shouldRunTaskFinisher, stopTaskFinisher } from './session-scheduler.mjs';
 import { codexResumeProcessPids, codexResumeThreadActive, terminateCodexThreadProcesses } from './codex-processes.mjs';
 
 const id = '019fb186-84df-7391-85b1-ec9623692b07';
@@ -87,6 +87,7 @@ assert.deepEqual(checked, ['active'], 'only armed policies check native workers'
 // Even if the queue is empty, a tick must not resend an outstanding reminder.
 const sent = [];
 let policy = armTaskFinisher();
+let stopRequested = false;
 const idleTick = runInNewContext(`(${tickSource})`, {
   scheduleTickRunning: false, scheduleTickAgain: false,
   loadSchedules: () => ({ sessions: { active: { autoContinue: policy, wakeups: [] } } }),
@@ -97,7 +98,8 @@ const idleTick = runInNewContext(`(${tickSource})`, {
   dueWakeups: () => [],
   shouldRunTaskFinisher,
   taskFinisherBusy: () => false,
-  taskFinisherWasStopped: () => false,
+  taskFinisherWasStopped: () => stopRequested,
+  stopTaskFinisher,
   taskFinisherStopCommand: () => '',
   taskFinisherReminder: () => 'Continue',
   codexRpc: async () => ({ goal: null }),
@@ -114,5 +116,11 @@ assert.equal(sent[1].codexModelOverride, policy.failoverModel);
 policy = armTaskFinisher(policy);
 await idleTick();
 assert.equal(sent.length, 3, 'new user work allows a fresh reminder');
+
+stopRequested = true;
+policy = armTaskFinisher(policy);
+await idleTick();
+assert.equal(policy.armed, false, 'a stop marker disarms reminders');
+assert.equal(sent.length, 3);
 
 console.log('✅ codex-processes.test.mjs passed');
