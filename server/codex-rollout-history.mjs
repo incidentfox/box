@@ -136,6 +136,18 @@ export function parseCodexRollout(raw) {
     if (!line.trim()) continue;
     let row; try { row = JSON.parse(line); } catch { continue; }
     const p = row.payload || {};
+    if (assistant && row.type === 'event_msg' && p.type === 'task_complete') {
+      const last = assistant.parts.at(-1);
+      // The CLI omits the memory footer in task_complete and its saved copy.
+      // Keep the original text intact and reconciliation data off the wire.
+      const answer = typeof p.last_agent_message === 'string' && p.last_agent_message.trim();
+      const trailer = answer && last?.t === 'text' && last.text.startsWith(answer)
+        ? last.text.slice(answer.length).trim() : null;
+      if (trailer === '' || (trailer?.startsWith('<oai-mem-citation>') && trailer.endsWith('</oai-mem-citation>'))) {
+        Object.defineProperty(assistant, 'completion', { value: { time: row.timestamp, answer }, configurable: true });
+      }
+      continue;
+    }
     const generatedImage = row.type === 'event_msg' ? codexGeneratedImage(p) : null;
     if (generatedImage) {
       ensureAssistant(row.timestamp).parts.push({ t: 'image', ...generatedImage });
@@ -177,7 +189,7 @@ function relevantRolloutLine(line) {
   if (!line) return false;
   if (line.includes('"type":"event_msg"')) {
     return line.includes('"type":"user_message"') || line.includes('"type":"agent_message"')
-      || line.includes('"type":"image_generation_end"');
+      || line.includes('"type":"image_generation_end"') || line.includes('"type":"task_complete"');
   }
   if (!line.includes('"type":"response_item"')) return false;
   return line.includes('"type":"message"')

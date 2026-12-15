@@ -1,3 +1,4 @@
+import { parseCodexRollout } from './codex-rollout-history.mjs';
 import { parseEntry } from './rc-engine.mjs';
 import { usageLimitExhausted, armTaskFinisher, stopTaskFinisher, recordTaskFinisherFailure, clearTaskFinisherFailureCount } from './session-scheduler.mjs';
 // Tests for buildCodexArgs — guards the variadic `-i/--image` ordering bug, where images placed
@@ -251,7 +252,10 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   assert.equal(session.proc, null);
   assert.equal(session.lastTurnError, 'spawn E2BIG');
   assert.deepEqual(events.map(event => event.type), ['error', 'done']);
-  assert.ok(notes[0][2].includes('spawn E2BIG'));
+  assert.equal(notes[0][1], 'user');
+  assert.equal(notes[0][3].boxNotice, 'codex-unstarted');
+  assert.ok(notes[1][2].includes('spawn E2BIG'));
+  assert.equal(notes[1][3].boxNotice, 'codex-incomplete');
 }
 
 
@@ -358,7 +362,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       Date: { now: () => now },
       setTimeout: callback => { timeout = callback; return 1; }, clearTimeout() {},
       sessionUsesTeamSandbox: () => false, sessionInTeamWorkspaceOf: () => false,
-      stopTail() {}, codexUserParts: () => [], sessionIsGuest: () => false,
+      stopTail() {}, codexUserParts: text => [{ t: 'text', text }], sessionIsGuest: () => false,
       codexOpeningTitle: (msg, _prompt, isNew) => ({ explicitTitle: isNew && !msg.titleGenerated ? (msg.title || '') : '', initialTitle: msg.title || '' }),
       codexEngine: { run(options) { onEvent = options.onEvent; return child; } },
       stopTaskFinisherOnUsageError: () => false, cleanCodexError: String,
@@ -380,12 +384,12 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     vm.runInContext(appendHistory + flushHistory + handler, context);
     const persistAppend = context.appendCodexMessage;
     const persistFlush = context.flushCodexAssistant;
-    context.appendCodexMessage = (...args) => { notes.push(args); return persistAppend(...args); };
+    context.appendCodexMessage = (...args) => { if (args[1] === 'assistant') notes.push(args); return persistAppend(...args); };
     context.flushCodexAssistant = (s, options) => {
       if (options.finalize) finalized.push(s.curParts);
       return persistFlush(s, options);
     };
-    context.runCodexTurn(session, { text: 'test', qid: 'test' }, () => resolved++);
+    context.runCodexTurn(session, { ...context.msg, text: 'test', qid: 'test', codexModelOverride: policy.failoverModel }, () => resolved++);
     if (partial) context.flushCodexAssistant(session, { finalize: false });
     if (outcome === 'completed') onEvent({ type: 'turn_end' });
     else if (outcome === 'timeout') { now = 1000; timeout(); }
@@ -400,22 +404,24 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       assert.deepEqual(reloaded[0].parts, partialParts, 'reloaded history preserves exact partial text and tool output');
       assert.equal(reloaded[0].live, undefined, 'the original live row is finalized in place');
     }
-    assert.equal(reloaded.length, Number(partial) + notes.length, 'warnings persist separately without duplicating partial output');
+    assert.equal(reloaded.filter(row => row.role === 'assistant').length, Number(partial) + notes.length, 'warnings persist separately without duplicating partial output');
     if (notes.length) {
       assert.equal(reloaded.at(-1).parts[0].text, notes[0][2], 'the warning survives history reload');
       assert.equal(reloaded.at(-1).boxNotice, 'codex-incomplete');
     }
-    return { policy, session, notes, events, terminated };
+    return { policy, session, notes, events, terminated, reloaded };
   }
   const first = run();
   assert.equal(first.session.lastTurnError, 'Codex exited without a response');
-  assert.equal(first.notes[0][2], '⚠️ Codex exited without a response. Send again to retry.');
+  assert.deepEqual(first.reloaded, [], 'a missed background startup must not attach a failure to the previous answer');
+  assert.equal(first.events.some(event => event.type === 'error'), false);
   assert.equal(first.policy.armed, true);
   assert.equal(first.policy.consecutiveFailureCount, 1);
   assert.equal(first.policy.failoverModel, 'gpt-5.6-sol');
   const second = run({ policy: first.policy });
   assert.equal(second.policy.armed, false, 'repeated empty exits stop automatic continuation');
   assert.equal(second.policy.state, 'error');
+  assert.match(second.notes[0][2], /Automatic continuation/);
   for (const partial of [false, true]) {
     const timedOut = run({ outcome: 'timeout', partial, policy: first.policy });
     assert.equal(timedOut.session.lastTurnError, 'Codex turn timed out');
@@ -482,6 +488,13 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
     assert.equal(canceled.events.some(event => event.type === 'error'), false);
   }
   const manual = run({ manual: true, policy: second.policy });
+  assert.equal(manual.reloaded[0].role, 'user');
+  assert.equal(manual.reloaded[0].parts[0].text, 'test');
+  assert.equal(manual.reloaded[0].boxNotice, 'codex-unstarted');
+  assert.equal(manual.reloaded[0].qid, 'test');
+  assert.equal(manual.notes[0][2], '⚠️ Codex exited without a response. Send again to retry.');
+  assert.equal(manual.reloaded[1].qid, 'test');
+  assert.equal(manual.events.filter(event => event.type === 'error').length, 1);
   assert.equal(manual.policy.armed, true, 'manual retry retains existing arming behavior');
   assert.equal(manual.policy.consecutiveFailureCount, 0, 'manual retry starts with a fresh failure budget');
   assert.equal(manual.policy.failoverModel, null, 'manual retry starts on the selected model');
@@ -516,6 +529,29 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   assert.equal(latest.messages[1], native[1], 'native partial text and tool rows stay untouched');
   assert.equal(latest.cursor, 500);
   assert.equal(latest.hasMore, true);
+  // Reproduce a historical close 817ms after task_complete, followed by the
+  // next automatic reminder. Persisted rows must remain unmodified.
+  const stamp = notice.ts - 817;
+  const completed = parseCodexRollout([
+    { type: 'agent_message', message: 'Saved reply\n\n<oai-mem-citation>\nmetadata\n</oai-mem-citation>', phase: 'final_answer' },
+    { type: 'task_complete', last_agent_message: 'Saved reply' },
+  ].map(payload => JSON.stringify({ timestamp: new Date(stamp).toISOString(), type: 'event_msg', payload })).join('\n'));
+  const prior = { ...completed[0], parts: [{ t: 'text', text: 'Saved reply' }], turnId: 'saved-turn' };
+  const empty = { ...notice, parts: [{ t: 'text', text: '⚠️ Codex exited without a response. Send again to retry.' }] };
+  const reminder = { role: 'user', ts: notice.ts + 3814, parts: [{ t: 'text', text: '↻ Automatic continuation reminder' }] };
+  const unstarted = { role: 'user', ts: notice.ts, qid: 'manual', parts: [{ t: 'text', text: 'Retry this' }], boxNotice: 'codex-unstarted' };
+  const merge = (history = completed, rows = [prior, empty, reminder]) => Array.from(context.mergeCodexIncompleteNotices(history, rows));
+  assert.deepEqual(merge(), completed);
+  assert.deepEqual(merge(completed, [prior, unstarted, empty, reminder]), [...completed, unstarted, empty]);
+  assert.deepEqual(merge(completed, [prior, { ...empty, qid: 'manual' }, reminder]), [...completed, { ...empty, qid: 'manual' }]);
+  assert.deepEqual(merge(completed, [prior, empty]), [...completed, empty]);
+  assert.deepEqual(merge(completed, [{ ...prior, live: true }, empty, reminder]), [...completed, empty]);
+  assert.deepEqual(merge(completed, [prior, notice, reminder]), [...completed, notice]);
+  assert.deepEqual(merge(completed, [{ ...prior, parts: [] }, empty, reminder]), [...completed, empty]);
+  const partial = [{ role: 'assistant', parts: prior.parts, ts: prior.ts }];
+  assert.deepEqual(merge(partial), [...partial, empty]);
+  const followUp = { ...native[0], ts: stamp + 500 };
+  assert.deepEqual(merge([...completed, followUp]), [...completed, followUp, empty]);
   const older = await context.sessionHistory('test', { before: 500 });
   assert.deepEqual(Array.from(older.messages), native, 'loading older pages must not repeat latest sidecar notices');
   context.findCodexRollout = () => null;

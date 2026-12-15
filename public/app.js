@@ -723,7 +723,7 @@ function rerenderResolvedMarkdown(paths) {
   }
   if (live && live.textEl && live.raw && touches(live.raw)) {
     liveMdCache = { cut: -1, html: '' };   // cached prefix may now render differently
-    setMarkdown(live.textEl, md(live.raw));
+    renderLiveText(true);
   }
   restoreChatViewport(viewport);
 }
@@ -797,6 +797,50 @@ function lonePathChip(raw) {
   if (cur && cur.cwd && REL_FILE_LONE_RE.test(s)) { const hit = verifiedPath(s); return hit ? filePreviewChip(hit, s) : null; }
   return null;
 }
+// Memory references belong in the transcript, not the rendered answer. Work on
+// the accumulated text so the opening tag can arrive across websocket frames.
+function assistantDisplayText(text, streaming = false) {
+  const open = '<oai-mem-citation>';
+  if (!text.includes(open) && !(streaming && text.includes('<'))) return text;
+  const lines = text.split('\n');
+  const visible = [];
+  let fence = '', citation = false;
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (!citation) {
+      const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (fence) {
+        if (marker && marker[1].startsWith(fence) && line.trim() === marker[1]) fence = '';
+        visible.push(line);
+        continue;
+      }
+      if (marker) fence = marker[1];
+      if (streaming && i === lines.length - 1 && line && open.startsWith(line)) break;
+      if (!line.startsWith(open)) { visible.push(line); continue; }
+      citation = true;
+    }
+    const close = '</oai-mem-citation>';
+    const end = line.indexOf(close);
+    if (end < 0) continue;
+    citation = false;
+    line = line.slice(end + close.length);
+    if (line.trim()) visible.push(line);
+  }
+  return visible.join('\n');
+}
+
+function cleanConversationCopy(markdown) {
+  // The export includes **You** sections too. Only filter Codex's replies.
+  return markdown.replace(/^(\*\*Codex\*\*\n\n)([\s\S]*?)(?=\n\n---\n\n\*\*(?:You|Codex)\*\*\n\n|(?![\s\S]))/gm,
+    (_, role, body) => role + assistantDisplayText(body));
+}
+
+function renderLiveText(streaming = false, incremental = false) {
+  const text = assistantDisplayText(live.raw, streaming);
+  live.textEl._rawMdText = text;
+  setMarkdown(live.textEl, incremental ? liveMdHtml(text) : md(text));
+}
+
 function md(src) {
   const lines = src.replace(/\r\n/g, '\n').split('\n');
   let html = '', i = 0, list = null, nextOrderedListStart = 1;
@@ -2922,7 +2966,7 @@ function buildHistElement(m) {
         const paths = [...text.matchAll(/\[Image attached at (.+?) —/g)].map((x) => x[1]);
         text = text.replace(/^\[Image attached at .+?\]\n?/gm, '').trim();
         if (paths.length) body.appendChild(userAttachmentGrid(paths));
-      }
+      } else text = assistantDisplayText(text, m.live);
       rawText += (rawText ? '\n' : '') + text;
       if (text) {
         const d = document.createElement('div');
@@ -3468,8 +3512,7 @@ function insertLiveImagePart(path, alt) {
   if (!live) startAssistant();
   clearLoading();
   live.textEl.classList.remove('cursor');
-  live.textEl._rawMdText = live.raw;
-  setMarkdown(live.textEl, md(live.raw));
+  renderLiveText();
   const card = imageDeliveryCard(path, alt || String(path).split('/').pop() || 'Generated image');
   live.textEl.insertAdjacentElement('afterend', card);
   live.raw = '';
@@ -3558,7 +3601,7 @@ function onServer(o) {
   else if (o.type === 'tool') {
     const viewport = captureChatViewport();
     if (!live) startAssistant(); clearLoading();
-    live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
+    live.textEl.classList.remove('cursor'); renderLiveText();
     const data = { input: o.detail }; (live.toolData = live.toolData || {})[o.id] = data;
     // Place the chip AFTER the text that preceded it. live.textEl holds the just-streamed
     // pre-tool text; inserting the chip BEFORE it pushed that text below the chip — so a
@@ -3691,7 +3734,7 @@ function onSync(o) {
       // mid-turn reconnect doesn't jam every message into one block.
       for (const p of o.curParts) {
         if (p.t === 'tool') {
-          live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
+          live.textEl.classList.remove('cursor'); renderLiveText();
           (live.toolData = live.toolData || {})[p.id] = { input: p.detail, result: p.result };
           // chip AFTER the preceding text segment (not before live.textEl) — keep real order
           const chip = toolChip(p.name, p.input || '', live.toolData[p.id]);
@@ -3699,12 +3742,12 @@ function onSync(o) {
           live.raw = ''; const nt = document.createElement('div'); nt.className = 'cursor mdBlock'; nt._rawMdText = ''; chip.insertAdjacentElement('afterend', nt); live.textEl = nt;
         } else if (p.t === 'image' && p.path) {
           insertLiveImagePart(p.path, p.alt);
-        } else if (p.t === 'text' && p.text) { clearLoading(); live.raw += p.text; live.copyText += p.text; live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); }
+        } else if (p.t === 'text' && p.text) { clearLoading(); live.raw += p.text; live.copyText += p.text; renderLiveText(true); }
       }
     } else if (redraw) {
       // legacy fallback (server snapshot without curParts)
-      (o.curTools || []).forEach((t) => { live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; live.body.insertBefore(toolChip(t.name, t.input || '', { input: t.detail, result: t.result }), live.textEl); const nt = document.createElement('div'); nt.className = 'cursor mdBlock'; nt._rawMdText = ''; live.body.appendChild(nt); live.textEl = nt; });
-      if (o.curText) { clearLoading(); live.raw = o.curText; live.copyText = o.curText; live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); }
+      (o.curTools || []).forEach((t) => { live.textEl.classList.remove('cursor'); renderLiveText(); live.body.insertBefore(toolChip(t.name, t.input || '', { input: t.detail, result: t.result }), live.textEl); const nt = document.createElement('div'); nt.className = 'cursor mdBlock'; nt._rawMdText = ''; live.body.appendChild(nt); live.textEl = nt; });
+      if (o.curText) { clearLoading(); live.raw = o.curText; live.copyText = o.curText; renderLiveText(true); }
     }
     running = true;
     // If the in-flight turn is parked on an AskUserQuestion (tool emitted, no result yet),
@@ -3740,8 +3783,7 @@ function renderLiveNow() {
   if (!live) return;
   const viewport = captureChatViewport();
   lastLiveRenderAt = performance.now();
-  live.textEl._rawMdText = live.raw;
-  setMarkdown(live.textEl, liveMdHtml(live.raw));
+  renderLiveText(true, true);
   restoreChatViewport(viewport);
 }
 function queueRender() {
@@ -3754,9 +3796,9 @@ function finishTurn(o) {
   pendingLiveActivity = null;
   if (live) {
     stopLiveProgress(live);
-    clearLoading(); live.textEl.classList.remove('cursor'); live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw));
+    clearLoading(); live.textEl.classList.remove('cursor'); renderLiveText();
     if (o.canceled) { const s = document.createElement('div'); s.className = 'stoppedTag'; s.textContent = 'stopped'; live.body.appendChild(s); }
-    const rawText = cleanCopyText(live.copyText || live.raw); const msgWrap = live.body.parentElement;
+    const rawText = cleanCopyText(assistantDisplayText(live.copyText || live.raw)); const msgWrap = live.body.parentElement;
     if (msgWrap) {
       msgWrap.dataset.rawText = rawText;
       if (rawText) {
@@ -4093,7 +4135,7 @@ function chooseWaiting(index, btn) {
 }
 function stopCurrent() {
   try { ws.send(JSON.stringify({ type: 'cancel', key: cur.key })); } catch {}
-  if (live) { clearLoading(); live.textEl.classList.remove('cursor'); if (live.raw) { live.textEl._rawMdText = live.raw; setMarkdown(live.textEl, md(live.raw)); } }
+  if (live) { clearLoading(); live.textEl.classList.remove('cursor'); if (live.raw) { renderLiveText(); } }
   // The server owns the running state. Its canceled `done` is immediately followed by
   // `turn_start` when queued messages exist, so a local fallback must not mark that new
   // turn idle after it has already begun.
@@ -4562,7 +4604,7 @@ async function copyFullConversation() {
   try {
     const r = await fetch(`/api/sessions/${cur.id}/export?token=${encodeURIComponent(TOKEN)}`);
     if (!r.ok) { toast('Copy failed'); return; }
-    await writeClipboardText(await r.text(), 'Copied conversation');
+    await writeClipboardText(cleanConversationCopy(await r.text()), 'Copied conversation');
   } catch { toast('Copy failed'); }
 }
 function openCopySheet(preloadedUserMessages = null) {
