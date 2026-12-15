@@ -533,10 +533,10 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
   // next automatic reminder. Persisted rows must remain unmodified.
   const stamp = notice.ts - 817;
   const completed = parseCodexRollout([
-    { type: 'agent_message', message: 'Saved reply', phase: 'final_answer' },
+    { type: 'agent_message', message: 'Saved reply\n\n<oai-mem-citation>\nmetadata\n</oai-mem-citation>', phase: 'final_answer' },
     { type: 'task_complete', last_agent_message: 'Saved reply' },
   ].map(payload => JSON.stringify({ timestamp: new Date(stamp).toISOString(), type: 'event_msg', payload })).join('\n'));
-  const prior = { ...completed[0], turnId: 'saved-turn' };
+  const prior = { ...completed[0], parts: [{ t: 'text', text: 'Saved reply' }], turnId: 'saved-turn' };
   const empty = { ...notice, parts: [{ t: 'text', text: '⚠️ Codex exited without a response. Send again to retry.' }] };
   const reminder = { role: 'user', ts: notice.ts + 3814, parts: [{ t: 'text', text: '↻ Automatic continuation reminder' }] };
   const unstarted = { role: 'user', ts: notice.ts, qid: 'manual', parts: [{ t: 'text', text: 'Retry this' }], boxNotice: 'codex-unstarted' };
