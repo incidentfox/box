@@ -108,3 +108,24 @@ assert.deepEqual(viaFallback.fallback, [indented]);
 assert.deepEqual(viaFallback.toasts, ['Copied']);
 
 console.log('app markdown ok');
+
+// Only rendered/copied assistant text is cleaned. The model transcript stays intact.
+const citation = '<oai-mem-citation>\n<citation_entries>\nMEMORY.md:3-4\n</citation_entries>\n</oai-mem-citation>';
+const example = 'Read the report.\n\n' + citation;
+const display = vm.runInNewContext(`${app.slice(start, end)}\n({ assistantDisplayText, cleanConversationCopy })`);
+assert.equal(display.assistantDisplayText(example).trim(), 'Read the report.');
+for (let i = 1; i <= citation.length; i++) {
+  assert.equal(display.assistantDisplayText('Reply\n' + citation.slice(0, i), true).trim(), 'Reply', `stream prefix ${i}`);
+}
+assert.equal(display.assistantDisplayText(example + '\nFollow-up').trim(), 'Read the report.\n\nFollow-up');
+for (const fence of ['```', '~~~~']) {
+  const code = fence + 'xml\n' + citation + '\n' + fence;
+  assert.equal(display.assistantDisplayText(code + '\n\n' + citation).trim(), code);
+}
+for (const literal of ['Example: `<oai-mem-citation>`', 'a < b', '    ' + citation, 'a\n<oai-']) {
+  assert.equal(display.assistantDisplayText(literal), literal);
+}
+const user = `# History\n\n**You**\n\n${example}`;
+assert.equal(display.cleanConversationCopy(`${user}\n\n---\n\n**Codex**\n\n${example}`).trim(), `${user}\n\n---\n\n**Codex**\n\nRead the report.`);
+assert.doesNotMatch(app, /(?:md|liveMdHtml)\(live\.raw\)|_rawMdText = live\.raw/);
+assert.match(app, /else text = assistantDisplayText\(text, m\.live\)/);
