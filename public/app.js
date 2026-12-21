@@ -64,7 +64,7 @@ const DEFAULT_SETTINGS = {
   deepseek: { model: 'deepseek-v4-flash', reasoningEffort: 'high' },
   agy: { model: '' },
   mac: { model: 'gpt-6-astra', reasoningEffort: 'medium' },
-  claude: { model: 'claude-opus-5-5', effort: 'medium' },
+  claude: { model: 'claude-opus-5-6', effort: 'medium' },
 };
 const AGENT_META = {
   claude: { label: 'Claude', icon: '⌘' },
@@ -76,11 +76,13 @@ const AGENT_META = {
   mac: { label: 'Computer Use', icon: '🖥️' },
 };
 const AGENT_LABEL = Object.fromEntries(Object.entries(AGENT_META).map(([k, v]) => [k, v.label]));
+// Shorthands and retired defaults; settings holding one of these move to the current default.
+const LEGACY_CLAUDE_MODELS = new Set(['opus', 'claude-opus-5', 'claude-opus-5[1m]', 'claude-opus-5-5']);
 const DEFAULT_CONTEXT_WINDOW = { codex: 258400, claude: 1000000, gemini: 1000000, experiential: 1050000, deepseek: 65536, agy: 1000000, mac: 258400 };
 function defaultContextWindow(agent) {
   const model = String(((cur.settings || {})[agent] || {}).model || '').toLowerCase();
   if ((agent === 'codex' || agent === 'experiential' || agent === 'mac') && (!model || model === 'gpt-6-astra' || /^gpt-6\.[123]-(?:sol|astra|terra)$/.test(model) || model === 'gpt-6-sol' || model.startsWith('gpt-5.6'))) return 1050000;
-  if (agent === 'claude') return (model === 'claude-opus-5-5' || /\[1m\]$/.test(model)) ? 1000000 : 200000;
+  if (agent === 'claude') return (model === DEFAULT_SETTINGS.claude.model || /\[1m\]$/.test(model)) ? 1000000 : 200000;
   return DEFAULT_CONTEXT_WINDOW[agent];
 }
 const agentLabel = (agent) => (AGENT_META[agent] && AGENT_META[agent].label) || 'Claude';
@@ -3824,7 +3826,7 @@ function normalizeSettings(settings) {
   const deepseek = (settings && settings.deepseek) || {};
   const deepseekEffort = ['low', 'high', 'max'].includes(deepseek.reasoningEffort) ? deepseek.reasoningEffort : DEFAULT_SETTINGS.deepseek.reasoningEffort;
   const claude = { ...DEFAULT_SETTINGS.claude, ...((settings && settings.claude) || {}) };
-  if (!claude.model || claude.model === 'opus' || claude.model === 'claude-opus-5' || claude.model === 'claude-opus-5[1m]') claude.model = DEFAULT_SETTINGS.claude.model;
+  if (!claude.model || LEGACY_CLAUDE_MODELS.has(claude.model)) claude.model = DEFAULT_SETTINGS.claude.model;
   return {
     codex: { ...DEFAULT_SETTINGS.codex, ...((settings && settings.codex) || {}) },
     gemini: { ...DEFAULT_SETTINGS.gemini, ...((settings && settings.gemini) || {}) },
@@ -4181,7 +4183,7 @@ $('modeChip').onclick = () => openSheet('Mode', [
 function refreshAgentChip() {
   const agent = agentType(cur.agent);
   const cfg = (cur.settings || {})[agent];
-  const rawModel = (cfg && cfg.model) || ((DEFAULT_SETTINGS[agent] || {}).model ?? 'claude-opus-5');
+  const rawModel = (cfg && cfg.model) || ((DEFAULT_SETTINGS[agent] || {}).model ?? DEFAULT_SETTINGS.claude.model);
   const effort = (agent === 'codex' || agent === 'experiential' || agent === 'mac' || agent === 'deepseek') ? (cfg && cfg.reasoningEffort) : (agent === 'claude' ? (cfg && cfg.effort) : '');
   const modelName = agent === 'agy' && !rawModel ? 'Antigravity' : agentModelLabel(agent, rawModel);
   $('agentLabel').textContent = effort ? `${modelName} · ${effort}` : modelName;
@@ -4873,7 +4875,7 @@ function activeCatalog(provider, all = false) {
 }
 function modelChoices(provider, fallback, selected) {
   const discovered = activeCatalog(provider);
-  const choices = discovered.length ? [...discovered] : [...fallback];
+  const choices = (discovered.length ? [...discovered] : [...fallback]).filter((m) => provider !== 'claude' || !LEGACY_CLAUDE_MODELS.has(m.id));
   if (selected && !choices.some((m) => m.id === selected)) choices.push(activeCatalog(provider, true).find((m) => m.id === selected) || { id: selected, label: selected, desc: 'Current selection · retained for this chat' });
   return choices;
 }
@@ -4958,8 +4960,8 @@ const clampCodexEffort = (model, effort, live = true) => {
   return allowed.some((e) => e.id === effort) ? effort : (allowed[allowed.length - 1]?.id || '');
 };
 const CLAUDE_MODELS = [
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', desc: 'Default · long-running coding and knowledge work' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', desc: 'Faster, lower cost' },
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', desc: 'Default · 1M context · long-running coding and knowledge work' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', desc: 'Faster, lower cost' },
   { id: 'claude-fable-5-1[1m]', label: 'Claude Fable 5.1 (1M)', desc: 'Fast, fewer check-ins' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', desc: 'Fast lightweight tasks' },
 ];
