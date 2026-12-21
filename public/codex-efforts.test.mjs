@@ -58,11 +58,11 @@ test('switching models clamps a stranded effort to the deepest supported', () =>
 
 test('GPT-6.3 Astra at medium is the default Codex setting', () => {
   assert.match(app, /codex: \{ model: 'gpt-6\.3-astra', reasoningEffort: 'medium'/);
-  assert.match(app, /claude: \{ model: 'claude-opus-5-5', effort: 'medium'/);
+  assert.match(app, /claude: \{ model: 'claude-opus-5-6', effort: 'medium'/);
   assert.match(app, /mac: \{ model: 'gpt-6-astra', reasoningEffort: 'medium'/);
   assert.ok(app.includes("{ id: 'gpt-6.1-sol'"));
   assert.ok(app.includes("{ id: 'gpt-6-sol'"));
-  assert.ok(app.includes("{ id: 'claude-opus-5-5'"));
+  assert.ok(app.includes("{ id: 'claude-opus-5-6'"));
 });
 
 test('live capabilities support future models and unsupported effort is cleared', () => {
