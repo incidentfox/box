@@ -164,6 +164,8 @@ for settings that need a restart:
 | `CC_AUTH_TOKEN` | The password you type to log in. Auto-generated if blank. |
 | `PORT` | Server port (default `7321`). |
 | `CC_WORKSPACE` | Install-time fallback for the default directory new chats open in. You can override this later in the app's Settings sheet. |
+| `AUTO_DIRS` | Comma-separated project-directory substrings whose sessions go to the **Automated** tab instead of All. |
+| `AUTO_PROMPT_PREFIXES` | Opening-prompt prefixes that also mark a session as automated, separated by `\|`, each optionally `bucket=prefix`, e.g. `nightly=NIGHTLY JOB`. A private overlay can export `autoPrompts: [{ prefix, subcat }]` instead. |
 | `OWNER_NAME` | Your name, used in the per-session morning brief. |
 | `TUNNEL_MODE` | `quick` (free random URL, default), `named` (your domain), or `none`. |
 | `EXPLABS_API_KEY` / `EXPLABS_API_KEY_FILE` | Enable owner-only Experiential chats with GPT-6 Astra. The file option points at a private env file containing `EXPLABS_API_KEY`. Requires the Codex CLI. |

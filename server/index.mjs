@@ -63,6 +63,7 @@ import { slackConfigured } from './slack-context.mjs';
 import { cleanPathToken, createLocalFileResolver, FILE_SEARCH_EXT_RE } from './local-file-resolver.mjs';
 import { sortFsEntries } from './fs-entry-sort.mjs';
 import { completedAllClearWatchdog } from './watchdog-all-clear.mjs';
+import { claudeOpeningPrompt, codexOpeningPrompt, createOpeningCache, matchAutoPrompt, parseAutoPromptRules } from './auto-prompt.mjs';
 import { acquireTurnAdmission, cancelWaitingTurnAdmission, canResetCodexActivity, createTurnLimiter, normalizeTurnLimit, queuedTurnBatchSize, turnAdmissionQid } from './turn-limiter.mjs';
 import * as team from './team.mjs';
 import {
@@ -439,6 +440,7 @@ const issueUrl = (n) => (LINEAR_WORKSPACE ? `https://linear.app/${LINEAR_WORKSPA
 // Business-specific extensions that must NEVER fork the public core. If BOX_OVERLAY
 // (or ~/.config/box/box.local.mjs) exists, it's imported at boot. It may export:
 //   categorizeAuto(session, file) -> subcat key | null   — override the auto-session bucket
+//   autoPrompts: [{ prefix, subcat }]                    — opening prompts that mark a session automated
 //   subLabels: { key: 'Label' }                          — display names for those buckets
 //   routes(app, ctx)                                     — register extra Express routes
 //   onReady(ctx)                                         — arbitrary init hook
@@ -2214,6 +2216,25 @@ const AUTO_DIR_RE = AUTO_DIRS.length
   ? new RegExp('(' + AUTO_DIRS.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')')
   : /$.^/;  // never matches when no AUTO_DIRS configured
 const isAutoFile = (file) => !!file && AUTO_DIR_RE.test(basename(dirname(file)));
+// Launchers that must run in a normal working dir are recognised by their opening prompt
+// instead (AUTO_PROMPT_PREFIXES / overlay `autoPrompts`; see server/auto-prompt.mjs).
+const AUTO_PROMPT_RULES = [...parseAutoPromptRules(overlay.autoPrompts), ...parseAutoPromptRules(cfg('AUTO_PROMPT_PREFIXES', ''))];
+const openingPromptCache = createOpeningCache();
+function promptAutoSubcat(f) {
+  if (!AUTO_PROMPT_RULES.length || !f) return null;
+  let text = '';
+  if (f.file) text = openingPromptCache(f.file, () => claudeOpeningPrompt(f.file));
+  else if (f.agent === 'codex' && f.id) text = openingPromptCache('codex:' + f.id, () => codexOpeningPrompt(join(CODEX_MSG_DIR, `${f.id}.json`)));
+  return matchAutoPrompt(text, AUTO_PROMPT_RULES);
+}
+// `f` is a session record ({ id, file, agent }). Returns its Automated-tab bucket, or null
+// when it is a regular session.
+function autoSubcatOf(f) {
+  if (!f) return null;
+  if (f.file && isAutoFile(f.file)) return autoSubcat(f.id, f.file);
+  return promptAutoSubcat(f);
+}
+const isAutoSession = (f) => !!autoSubcatOf(f);
 
 // Optional fine-grained subcategory for an auto session so the Automated tab can be broken
 // down instead of one undifferentiated dump. Cached to ~/.cc-mobile/auto-cat.json by id.
@@ -2459,7 +2480,7 @@ function listSessions({ limit = 40, filter = 'all', workspace = 'personal', prin
   }
   const statusOf = (id) => archived.has(id) ? 'archived' : (RUNNING.has(id) || codexBusyIds.has(id)) ? 'working' : (scan.get(id) && scan.get(id).needsInput) ? 'needs_input' : liveIds.has(id) ? 'live' : 'idle';
   const byId = new Map(items.map((f) => [f.id, f]));
-  const isAuto = (id) => isAutoFile((byId.get(id) || {}).file);
+  const isAuto = (id) => isAutoSession(byId.get(id));
   // A workspace is a hard list boundary. Team work never appears in the personal
   // workspace, including its archive; personal work never appears in Team.
   const isTeamSession = (f) => !!(f && sessionInTeamWorkspaceOf(f));
@@ -2472,7 +2493,8 @@ function listSessions({ limit = 40, filter = 'all', workspace = 'personal', prin
   for (const f of items) {
     if (!inWorkspace(f)) continue;
     if (archived.has(f.id)) { counts.archived++; continue; }
-    if (!teamWorkspace && f.file && isAutoFile(f.file)) { counts.auto++; const sk = autoSubcat(f.id, f.file); autoSub[sk] = (autoSub[sk] || 0) + 1; continue; }
+    const sk = teamWorkspace ? null : autoSubcatOf(f);
+    if (sk) { counts.auto++; autoSub[sk] = (autoSub[sk] || 0) + 1; continue; }
     if (favorites.has(f.id)) counts.favorites++;
     const st = statusOf(f.id); counts[st]++; counts.all++;
   }
@@ -2481,10 +2503,10 @@ function listSessions({ limit = 40, filter = 'all', workspace = 'personal', prin
   // `auto:<subkey>` narrows to one subcategory.
   const [fbase, fsub] = String(filter || 'all').split(':');
   let cand;
-  const activeRegular = (f) => inWorkspace(f) && !archived.has(f.id) && (teamWorkspace || !(f.file && isAutoFile(f.file)));
+  const activeRegular = (f) => inWorkspace(f) && !archived.has(f.id) && (teamWorkspace || !isAutoSession(f));
   if (filter === 'archived') cand = items.filter((f) => inWorkspace(f) && archived.has(f.id));
   else if (filter === 'favorites') cand = items.filter((f) => activeRegular(f) && favorites.has(f.id));
-  else if (fbase === 'auto') cand = teamWorkspace ? [] : items.filter((f) => inWorkspace(f) && !archived.has(f.id) && f.file && isAutoFile(f.file) && (!fsub || autoSubcat(f.id, f.file) === fsub));
+  else if (fbase === 'auto') cand = teamWorkspace ? [] : items.filter((f) => inWorkspace(f) && !archived.has(f.id) && isAutoSession(f) && (!fsub || autoSubcatOf(f) === fsub));
   else if (filter && filter !== 'all') cand = items.filter((f) => activeRegular(f) && statusOf(f.id) === filter);
   else cand = items.filter(activeRegular);
   const chosen = [], seen = new Set();
@@ -2519,8 +2541,8 @@ function listSessions({ limit = 40, filter = 'all', workspace = 'personal', prin
       parentId: s.parentId || null, parentTitle: s.parentTitle || '',
       live: !!r || !!lb || cxLive, rcName: r ? r.rcName : (lb ? lb.rcName : null), note: r ? r.note : null, archived: archived.has(s.id),
       favorite: favorites.has(s.id),
-      status: statusOf(s.id), category: !teamWorkspace && s.file && isAutoFile(s.file) ? 'auto' : 'main',
-      subcat: !teamWorkspace && s.file && isAutoFile(s.file) ? autoSubcat(s.id, s.file) : null,
+      status: statusOf(s.id), category: !teamWorkspace && isAutoSession(s) ? 'auto' : 'main',
+      subcat: teamWorkspace ? null : autoSubcatOf(s),
       pinned: (!!r || !!lb || cxLive) && !archived.has(s.id), mtime: actTime(s), renamed: !!(tm.custom || names[s.id]),
       archivedAt: archivedAt[s.id] || 0,
       hasAttention,
@@ -4588,10 +4610,11 @@ app.get('/api/linear/:id/sessions', requireAuth, (req, res) => {
     const file = jsonlPath(sid);
     if (!file || !existsSync(file)) continue;
     let mtime = 0; try { mtime = statSync(file).mtimeMs; } catch {}
+    const subcat = autoSubcatOf({ id: sid, file, agent: 'claude' });
     sessions.push({
       id: sid, title: sessionCustomName(file) || names[sid] || sessionTitle(file) || 'session', agent: 'claude',
-      cwd: decodeCwd(dirname(file)), category: isAutoFile(file) ? 'auto' : 'main',
-      subcat: isAutoFile(file) ? autoSubcat(sid, file) : null, mtime, mentions: counts[sid],
+      cwd: decodeCwd(dirname(file)), category: subcat ? 'auto' : 'main',
+      subcat, mtime, mentions: counts[sid],
     });
   }
   // most-relevant first (mention count), then most-recent
@@ -5187,7 +5210,8 @@ async function triggerAttentionUpdate(s) {
   // Never run for automated / headless `claude -p` sessions the box app merely
   // tracks (dream-cycle, linear-dispatch, healer, brain, career-ops, box-attention).
   // Morning-brief docs are only for real interactive sessions the user started.
-  if (AUTO_DIR_RE.test(s.cwd || '') || isAutoFile(jsonlPath(s.sessionId))) return;
+  const sessionFile = jsonlPath(s.sessionId);
+  if (AUTO_DIR_RE.test(s.cwd || '') || (sessionFile && isAutoSession({ id: s.sessionId, file: sessionFile, agent: 'claude' }))) return;
   s._attnUpdating = true;
   let hist;
   try { hist = await sessionHistory(s.sessionId); }
