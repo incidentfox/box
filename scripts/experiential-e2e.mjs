@@ -166,7 +166,7 @@ try {
   await page.screenshot({ path: ARTIFACT.replace('desktop', 'mobile'), fullPage: true });
   await send('wait for stop');
   await page.locator('#stopBtn').waitFor();
-  await messages.getByText('synthetic waiting tool', { exact: false }).first().waitFor();
+  await messages.getByText('synthetic waiting tool', { exact: false }).first().waitFor({ state: 'attached' }); // tool steps are collapsed by default
   const waiting = JSON.parse(readFileSync(calls, 'utf8').trim().split('\n').at(-1));
   await page.locator('#stopBtn').click();
   await page.locator('#stopBtn').waitFor({ state: 'hidden' });

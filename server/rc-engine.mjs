@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { buildChildEnv } from './child-env.mjs';
 import { normalizeClaudeModel } from './claude-model.mjs';
 import { startDetachedSession } from './session-scope.mjs';
+import { AUTO_TURN_KINDS, classifyClaudeUserRow, isCompactSummaryEntry, userRowText } from './transcript-turns.mjs';
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty');
@@ -697,24 +698,10 @@ export class RCEngine extends EventEmitter {
 }
 
 // ---- JSONL tailing -------------------------------------------------------
-const COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation';
-
-function userRowText(o) {
-  const c = o && o.message && o.message.content;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c)) return c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n');
-  return '';
-}
-
-// True for the summary row Claude appends after compacting a conversation.
-export function isCompactSummaryEntry(o) {
-  if (!o || o.type !== 'user') return false;
-  if (o.isCompactSummary === true) return true;
-  return userRowText(o).trimStart().startsWith(COMPACT_SUMMARY_PREFIX);
-}
+export { isCompactSummaryEntry };
 
 export function compactSummaryText(o) {
-  return userRowText(o);
+  return userRowText(o && o.message && o.message.content);
 }
 
 // Parse a JSONL file into render events. Stateless w.r.t. processes so it can
@@ -730,10 +717,15 @@ export function parseEntry(o) {
     out.push({ kind: 'compacted', text: compactSummaryText(o), uuid: o.uuid, ts: o.timestamp });
   } else if (o.type === 'user') {
     const c = o.message && o.message.content;
-    if (typeof c === 'string') out.push({ kind: 'user', text: c, uuid: o.uuid, ts: o.timestamp });
-    else if (Array.isArray(c)) {
+    const turn = classifyClaudeUserRow(o);
+    const auto = AUTO_TURN_KINDS.includes(turn.kind) ? { kind: turn.kind, label: turn.label } : null;
+    const textBlocks = Array.isArray(c) ? c.filter((b) => b && b.type === 'text').length : 1;
+    // One event per text block, as before; a lone block carries the classifier's display text.
+    if (auto) out.push({ kind: 'user', text: turn.text, auto, uuid: o.uuid, ts: o.timestamp });
+    else if (turn.kind === 'human' && textBlocks === 1) out.push({ kind: 'user', text: turn.text, uuid: o.uuid, ts: o.timestamp });
+    if (Array.isArray(c)) {
       for (const b of c) {
-        if (b.type === 'text') out.push({ kind: 'user', text: b.text, uuid: o.uuid, ts: o.timestamp });
+        if (b.type === 'text') { if (turn.kind === 'human' && textBlocks > 1) out.push({ kind: 'user', text: b.text, uuid: o.uuid, ts: o.timestamp }); }
         else if (b.type === 'tool_result') out.push({ kind: 'tool_result', id: b.tool_use_id, content: b.content, uuid: o.uuid, ts: o.timestamp });
       }
     }

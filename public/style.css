@@ -1653,3 +1653,21 @@ body.tvFullOpen { overflow: hidden; }
   .vPill.run .voToolName { color: var(--muted); background: none; }
   .vCaps .voBub, .vJump { transition: none; }
 }
+
+/* Turns no person typed: one dim line instead of a user bubble. */
+.msg.user.autoTurn { align-self: stretch; max-width: 100%; background: none; border-radius: 0; padding: 0; margin: -6px 0; }
+.msg.user.autoTurn .autoTurnBody { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); white-space: nowrap; padding-left: 2px; }
+.autoTurnLabel { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.autoTurnTs { flex: none; opacity: .7; font-variant-numeric: tabular-nums; }
+.msg.user.autoTurn + .msg.user.autoTurn { margin-top: -12px; }
+
+/* Tool steps: hidden per turn behind a "N steps" toggle unless Settings shows them. */
+.stepsToggle { display: none; align-self: flex-start; align-items: center; gap: 6px; min-height: 32px; margin: -4px 0 -10px; padding: 2px 8px 2px 2px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: 500 13px/1.3 -apple-system, "Inter", system-ui, sans-serif; cursor: pointer; }
+.stepsToggle:hover { color: var(--ink); }
+.stepsToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stepsChevron { display: inline-block; width: 10px; transition: transform .15s ease; }
+.stepsToggle[aria-expanded="true"] .stepsChevron { transform: rotate(90deg); }
+#messages.hideSteps .stepsToggle { display: inline-flex; }
+#messages.hideSteps .msg.assistant:not(.stepsOpen) .toolchip:not(.imgchip) { display: none; }
+#messages.hideSteps .msg.assistant.stepsOnly:not(.stepsOpen) { display: none; }
+@media (prefers-reduced-motion: reduce) { .stepsChevron { transition: none; } }

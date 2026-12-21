@@ -108,8 +108,10 @@ try {
     const send = page.locator('#sendBtn');
     assert(await stop.isVisible());
     assert(await send.isDisabled());
-    assert.equal(await page.locator('#messages .user:visible').count(), 1);
-    assert.equal(await page.locator('#messages [data-idx="1"].hidden').count(), 1);
+    // Reminders render as one-line markers, never as user bubbles.
+    assert.equal(await page.locator('#messages .user:not(.autoTurn):visible').count(), 1);
+    assert.equal(await page.locator('#messages [data-idx="1"].autoTurn').count(), 1);
+    assert.equal(await page.locator('#messages .autoTurn').count(), 2);
     assert.equal(await page.locator('#input').getAttribute('placeholder'), 'Queue a follow-up…');
     await page.locator('#input').fill('Please include the mobile screenshot.');
     await send.click();
@@ -136,7 +138,7 @@ try {
       addUser('↻ Automatic continuation reminder with extra text', []);
     });
     assert(await stop.isHidden());
-    assert.equal(await page.locator('#messages .user:visible').count(), 4);
+    assert.equal(await page.locator('#messages .user:not(.autoTurn):visible').count(), 4);
   }
 
   console.log(JSON.stringify({ ok: true, screenshot: '/tmp/box-chat-isolation.png' }));
