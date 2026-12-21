@@ -732,7 +732,7 @@ function rerenderResolvedMarkdown(paths) {
 // A streaming edit or another file resolving must not restart a playing video.
 // Patch only the branches containing a player, leaving identical nodes in place.
 function setMarkdown(el, html) {
-  if (!el.querySelector?.('video')) { el.innerHTML = html; return; }
+  if (!el.querySelector?.('video, iframe')) { el.innerHTML = html; return; }
   const next = document.createElement('template');
   next.innerHTML = html;
   function update(parent, target) {
@@ -741,7 +741,7 @@ function setMarkdown(el, html) {
       const old = parent.childNodes[i];
       if (!old) parent.append(node);
       else if (old.isEqualNode(node)) return;
-      else if (old.nodeName === node.nodeName && old.querySelector?.('video') && old.cloneNode().isEqualNode(node.cloneNode())) update(old, node);
+      else if (old.nodeName === node.nodeName && old.querySelector?.('video, iframe') && old.cloneNode().isEqualNode(node.cloneNode())) update(old, node);
       else old.replaceWith(node);
     });
     while (parent.childNodes.length > children.length) parent.lastChild.remove();
@@ -759,9 +759,26 @@ function mediaPreview(url, label, video, downloadUrl) {
   return `<span class="mdMedia">${media}<span class="mdMediaError" role="status">Preview unavailable</span>` +
     `<span class="mdMediaCaption"><span>${esc(label)}</span>${action}</span></span>`;
 }
+// <reportDir>/<YYYYMMDD>-<slug>.html: a self-contained hand-off report (server/html-report.mjs).
+function isReportPath(path) {
+  const dir = String((CFG && CFG.reportDir) || '/mnt/data/reports').replace(/\/+$/, '');
+  return path.startsWith(dir + '/') && /^\d{8}-[a-z0-9][a-z0-9-]{0,79}\.html$/.test(path.slice(dir.length + 1));
+}
+const reportUrl = (p) => epUrl(chatEp(), '/api/report?path=' + encodeURIComponent(p)) + '&token=' + encodeURIComponent(chatEp().token);
+// Inline preview in an iframe with every sandbox flag off: no scripts, opaque origin.
+// The server repeats the sandbox in the response CSP, which also covers Open fullscreen.
+function reportPreview(path, label) {
+  const url = reportUrl(path);
+  return `<span class="mdReport">` +
+    `<span class="mdReportHead"><span class="fileCardIcon html">HTML</span><span class="mdReportName" title="${mdAttr(path)}">${esc(label)}</span>` +
+    `<a class="mdReportOpen" href="${mdAttr(url)}" target="_blank" rel="noopener noreferrer">Open fullscreen</a></span>` +
+    `<iframe class="mdReportFrame" sandbox="" referrerpolicy="no-referrer" loading="lazy" title="Report: ${mdAttr(label)}" src="${mdAttr(url)}"></iframe>` +
+    `</span>`;
+}
 function filePreviewChip(absPath, label) {
   const expanded = expandBoxPath(absPath);
   const shown = label != null ? String(label) : displayPath(expanded);
+  if (isReportPath(expanded)) return reportPreview(expanded, String(expanded).split('/').pop());
   const video = PREVIEW_VIDEO_EXT_RE.test(expanded);
   if (video || PREVIEW_IMG_EXT_RE.test(expanded)) {
     return mediaPreview(rawFileUrl(expanded), shown, video, rawFileUrl(expanded, true));

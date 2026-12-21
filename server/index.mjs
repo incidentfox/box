@@ -31,6 +31,7 @@ import { CodexExecEngine } from './codex-exec-engine.mjs';
 import { ClaudeExecEngine } from './claude-exec-engine.mjs';
 import { claudeModelContextWindow, DEFAULT_CLAUDE_MODEL, normalizeClaudeModel } from './claude-model.mjs';
 import { AUTO_TURN_KINDS, classifyClaudeUserRow } from './transcript-turns.mjs';
+import { DEFAULT_REPORT_DIR, REPORT_HEADERS, reportFile } from './html-report.mjs';
 import { codexResumeThreadActive, terminateCodexThreadProcesses } from './codex-processes.mjs';
 import { terminateProcessWithEscalation } from './process-termination.mjs';
 import { procTableSnapshot, procLinesFor } from './proc-table.mjs';
@@ -200,6 +201,7 @@ const localEnv = process.env.BOX_IGNORE_LOCAL_ENV === '1' ? {} : loadEnvFile(joi
 const extraEnv = loadEnvFile(process.env.EXTRA_ENV_FILE || localEnv.EXTRA_ENV_FILE || '');
 // Resolve a config value from (in order) the process env, .env, then the extra env file.
 const cfg = (k, d = '') => process.env[k] || localEnv[k] || extraEnv[k] || d;
+const REPORT_DIR = cfg('BOX_REPORT_DIR', DEFAULT_REPORT_DIR);
 rcEngine.permissionMode = cfg('CLAUDE_PERMISSION_MODE');
 
 const PORT = Number(cfg('PORT', 7321));
@@ -4096,6 +4098,7 @@ app.get('/api/config', requireAuth, (req, res) => {
   return res.json({
   home: HOME,
   ownerName: OWNER_NAME,
+  reportDir: REPORT_DIR,
   defaultCwd: DEFAULT_CWD,
   team: { enabled: !team.teamDisabled(), workspaceRoot: team.workspaceRoot(), members: team.listMembers().filter((m) => !m.revoked).length },
   appSettings: appSettingsPayload(),
@@ -4778,6 +4781,13 @@ app.get('/api/img', requireAuth, (req, res) => {
 });
 
 // serve any file on the box (token-gated, personal use) — for the media viewer
+// Hand-off reports render inside Box, so they get their own route: only files that
+// follow the naming convention, always with the sandboxing headers.
+app.get('/api/report', requireAuth, (req, res) => {
+  const file = reportFile(String(req.query.path || ''), REPORT_DIR);
+  if (!file) return res.status(404).end();
+  res.sendFile(file, { headers: REPORT_HEADERS, lastModified: true }, (e) => { if (e && !res.headersSent) res.status(404).end(); });
+});
 app.get('/api/raw', requireAuth, (req, res) => {
   const p = resolve(req.query.path || '');
   try { if (!statSync(p).isFile()) return res.status(404).end(); } catch { return res.status(404).end(); }
