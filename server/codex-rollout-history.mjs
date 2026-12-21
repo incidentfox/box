@@ -315,7 +315,7 @@ export function codexRolloutMeta(file) {
       if (!meta && row.type === 'session_meta') {
         meta = {
           id: p.id || p.session_id || '', cwd: p.cwd || '', created: p.timestamp || row.timestamp || '',
-          source: p.source || p.originator || 'native',
+          source: p.source || p.originator || 'native', forkedFromId: p.forked_from_id || '',
         };
       }
       const message = conversationMessage(row);

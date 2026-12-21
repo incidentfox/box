@@ -59,6 +59,7 @@ try {
     ["/bin/bash -lc 'bash ~/stop.sh session-with-safe-id'", 'bash ~/stop.sh'],
     ['git status && bash ~/stop.sh session-with-safe-id', 'bash ~/stop.sh'],
     ['bash ~/.cc-mobile/autocontinue-bin/stop.sh session-with-safe-id', 'bash ~/.cc-mobile/autocontinue-bin/stop.sh'],
+    ['bash ~/.cc-mobile/autocontinue-bin/stop.sh session-with-safe-id', 'bash ~/stop.sh'],
     ['bash /workspace/.box-runtime/stop.sh session-with-safe-id', 'bash /workspace/.box-runtime/stop.sh'],
   ]) assert.equal(taskFinisherStopInvoked(command, stopCommand, userHome), true, command);
   for (const [command, stopCommand] of [
