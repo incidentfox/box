@@ -1643,6 +1643,7 @@ function openAppSettings() {
     { ic: ICONS.team, label: 'Team', desc: 'Members, shared workspace, and team sessions', fn: () => typeof openTeam === 'function' ? openTeam() : toast('Team is unavailable') },
     { ic: '', label: 'Prompts & hooks', desc: 'View and edit built-in prompt text and hook scripts', fn: openPromptHub },
     { ic: document.documentElement.dataset.theme === 'dark' ? '☀' : '☾', label: 'Theme', desc: document.documentElement.dataset.theme === 'dark' ? 'Dark' : 'Light', fn: toggleTheme },
+    { ic: '', label: 'Tool steps', desc: showToolSteps() ? 'Shown in every turn' : 'Hidden · expand a turn with its “N steps” toggle', fn: () => { toggleToolStepsPref(); openAppSettings(); } },
   ]);
 }
 function fmtTokens(n) {
@@ -2947,6 +2948,31 @@ function isAutoReminder(text) {
   return s === '↻ Automatic continuation reminder'
     || /^This is an automated message\. Continue\. If done already, run the command `bash ~\/(?:\.cc-mobile\/autocontinue-bin\/)?stop\.sh(?: '[^'\r\n]+')?` to stop future automated continuation reminders and prevent going in a loop\.$/.test(s);
 }
+// Turns no person typed (continuation reminders, background-task notices, skill loads,
+// interrupts) render as one dim line so the real conversation stays readable. The node
+// keeps its raw text for history indices and live-turn matching.
+const AUTO_TURN_TEXT = {
+  continuation: () => 'Auto-continued',
+  task: (label) => !label ? 'Background task update' : /^background\b/i.test(label) ? label : `Background task · ${label}`,
+  skill: (label) => label ? `Skill loaded · ${label}` : 'Skill loaded',
+  interrupt: () => 'Interrupted',
+};
+function autoTurnOf(text, auto) {
+  if (auto && AUTO_TURN_TEXT[auto.kind]) return auto;
+  return isAutoReminder(text) ? { kind: 'continuation', label: '' } : null;
+}
+function renderAutoTurn(wrap, auto, ts) {
+  wrap.classList.add('autoTurn');
+  wrap.dataset.autoKind = auto.kind;
+  const body = document.createElement('div'); body.className = 'body autoTurnBody';
+  const label = document.createElement('span'); label.className = 'autoTurnLabel';
+  label.textContent = AUTO_TURN_TEXT[auto.kind](auto.label || '');
+  label.title = label.textContent;
+  body.appendChild(label);
+  if (ts) { const t = document.createElement('span'); t.className = 'autoTurnTs'; t.textContent = fmtTs(ts); body.appendChild(t); }
+  wrap.appendChild(body);
+  return wrap;
+}
 function buildHistElement(m) {
   m = (m && typeof m === 'object') ? m : { role: 'assistant', parts: [{ t: 'text', text: String(m || '') }] };
   if (m.compacted) {
@@ -2958,6 +2984,13 @@ function buildHistElement(m) {
   const wrap = document.createElement('div'); wrap.className = 'msg ' + role;
   if (m._idx != null) wrap.dataset.idx = String(m._idx);
   if (m.live) wrap.dataset.historyLive = 'true';
+  const userText = role === 'user' ? historyParts(m).filter((p) => p && p.t === 'text').map((p) => p.text || '').join('\n').trim() : '';
+  const auto = role === 'user' && !m.images?.length && !historyParts(m).some((p) => p && (p.t === 'image' || p.t === 'file')) ? autoTurnOf(userText, m.auto) : null;
+  if (auto) {
+    wrap.dataset.rawText = userText;
+    if (m.ts) wrap.dataset.ts = m.ts;
+    return renderAutoTurn(wrap, auto, m.ts);
+  }
   if (role === 'user' && cur && cur.shared) applyAuthor(wrap, m.author);
   const body = document.createElement('div'); body.className = 'body';
   let rawText = '';
@@ -2984,7 +3017,6 @@ function buildHistElement(m) {
   }
   rawText = rawText.trim();
   wrap.dataset.rawText = rawText;
-  if (role === 'user' && isAutoReminder(rawText) && !body.querySelector('.umgs')) wrap.classList.add('hidden');
   if (m.ts) wrap.dataset.ts = m.ts;   // stable key so "My messages" can jump to this exact message
   if (!rawText) wrap.classList.add('toolonly');   // tool-only step → no copy/timestamp footer (native-style)
   wrap.appendChild(body);
@@ -3252,6 +3284,81 @@ function sendFileCards(files, caption) {
     wrap.appendChild(genericFileCard(fp, fname, fileExtOf(fp)));
   }
   return wrap;
+}
+// Tool steps are hidden by default so a turn reads as prose. Each run of assistant rows
+// between two user turns gets one "N steps" toggle; Settings → Tool steps shows them all.
+const STEPS_PREF_KEY = 'box_show_tool_steps';
+const STEP_SELECTOR = '.toolchip:not(.imgchip)';
+const showToolSteps = () => LS.getItem(STEPS_PREF_KEY) === '1';
+function applyToolStepsPref() { const box = $('messages'); if (box) box.classList.toggle('hideSteps', !showToolSteps()); }
+function toggleToolStepsPref() {
+  LS.setItem(STEPS_PREF_KEY, showToolSteps() ? '0' : '1');
+  applyToolStepsPref();
+  toast(showToolSteps() ? 'Tool steps shown' : 'Tool steps hidden');
+}
+// A row whose visible content is only steps disappears with them.
+function isStepsOnlyRow(el) {
+  const body = el.querySelector(':scope > .body');
+  if (!body || !body.querySelector(STEP_SELECTOR)) return false;
+  return [...body.children].every((child) => child.matches(STEP_SELECTOR)
+    || (!child.textContent.trim() && !child.querySelector('img, video, iframe, canvas, button')));
+}
+function assistantRunFrom(toggle) {
+  const run = [];
+  for (let el = toggle.nextElementSibling; el && el.classList.contains('msg') && el.classList.contains('assistant'); el = el.nextElementSibling) run.push(el);
+  return run;
+}
+function stepsToggleButton() {
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'stepsToggle'; btn.setAttribute('aria-expanded', 'false');
+  btn.innerHTML = '<span class="stepsChevron" aria-hidden="true">›</span><span class="stepsCount"></span>';
+  btn.onclick = () => {
+    const viewport = captureChatViewport();
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    for (const el of assistantRunFrom(btn)) el.classList.toggle('stepsOpen', open);
+    restoreChatViewport(viewport);
+  };
+  return btn;
+}
+function layoutToolSteps() {
+  const box = $('messages'); if (!box) return;
+  const viewport = captureChatViewport();
+  const kept = new Set();
+  let run = [], changed = false;
+  const setClass = (el, name, on) => { if (el.classList.contains(name) !== on) { el.classList.toggle(name, on); changed = true; } };
+  const flush = () => {
+    if (!run.length) return;
+    const steps = run.reduce((n, el) => n + el.querySelectorAll(STEP_SELECTOR).length, 0);
+    const before = run[0].previousElementSibling;
+    let toggle = before && before.classList.contains('stepsToggle') ? before : null;
+    if (steps) {
+      if (!toggle) { toggle = stepsToggleButton(); run[0].before(toggle); changed = true; }
+      kept.add(toggle);
+      const label = `${steps} step${steps === 1 ? '' : 's'}`;
+      if (toggle.lastElementChild.textContent !== label) toggle.lastElementChild.textContent = label;
+      const open = toggle.getAttribute('aria-expanded') === 'true';
+      for (const el of run) { setClass(el, 'stepsOpen', open); setClass(el, 'stepsOnly', isStepsOnlyRow(el)); }
+    }
+    run = [];
+  };
+  for (const el of [...box.children]) {
+    if (el.classList.contains('stepsToggle')) continue;
+    if (el.classList.contains('msg') && el.classList.contains('assistant')) run.push(el);
+    else flush();
+  }
+  flush();
+  for (const t of box.querySelectorAll(':scope > .stepsToggle')) if (!kept.has(t)) { t.remove(); changed = true; }
+  if (changed) restoreChatViewport(viewport);
+}
+let toolStepsFrame = 0;
+function layoutToolStepsSoon() {
+  if (toolStepsFrame) return;
+  toolStepsFrame = requestAnimationFrame(() => { toolStepsFrame = 0; layoutToolSteps(); });
+}
+if ($('messages')) {
+  applyToolStepsPref();
+  new MutationObserver(layoutToolStepsSoon).observe($('messages'), { childList: true, subtree: true });
 }
 function toolChip(name, info, data) {
   // AskUserQuestion → interactive card with tappable options
@@ -3544,13 +3651,14 @@ function userAttachmentGrid(paths) {
   });
   return r;
 }
-function addUser(text, images, author) {
+function addUser(text, images, author, autoInfo) {
   setNewChatIntro(false);
   lastUserRender = { text: text || '', at: Date.now() };
   const wrap = document.createElement('div'); wrap.className = 'msg user';
   wrap.dataset.rawText = text || '';
-  if (!images?.length && isAutoReminder(text)) wrap.classList.add('hidden');
   wrap.dataset.ts = new Date().toISOString();
+  const auto = images?.length ? null : autoTurnOf(text, autoInfo);
+  if (auto) { renderAutoTurn(wrap, auto, wrap.dataset.ts); $('messages').appendChild(wrap); return wrap; }
   if (cur && cur.shared) applyAuthor(wrap, author);
   const body = document.createElement('div'); body.className = 'body';
   if (images && images.length) {
@@ -3565,7 +3673,7 @@ function addUser(text, images, author) {
   $('messages').appendChild(wrap);
   return wrap;
 }
-function beginTurn(text, images, author) { clearWaitingCard(); liveUser = addUser(text || '', images, author); startAssistant(); running = true; refreshButton(); }
+function beginTurn(text, images, author, auto) { clearWaitingCard(); liveUser = addUser(text || '', images, author, auto); startAssistant(); running = true; refreshButton(); }
 
 function onServer(o) {
   if (o.type === 'ping') return; // server heartbeat — onmessage wrapper already reset watchdog
@@ -3588,7 +3696,7 @@ function onServer(o) {
   // force-queue + Stop), so the message doesn't render twice.
   // A compaction (including Claude's idle one) is not a new turn: never start a spinner for it.
   if (o.type === 'compacted') { const viewport = captureChatViewport(); (live ? live.body : $('messages')).appendChild(compactDivider(o.text || '', new Date().toISOString())); restoreChatViewport(viewport); return; }
-  if (o.type === 'remote_user') { if (isRecentDupUser(o.text || '')) return; if (live) finishTurn({ sessionId: cur.id }); beginTurn(o.text || '', [], o.author); return; }
+  if (o.type === 'remote_user') { if (isRecentDupUser(o.text || '')) return; if (live) finishTurn({ sessionId: cur.id }); beginTurn(o.text || '', [], o.author, o.auto); return; }
   if (o.type === 'queue') { renderQueue(o.queue); refreshSessionModesSoon(); return; }
   if (o.type === 'queue_canceled') { queueCancelUndo.set(o.qid, Number(o.expiresAt) || Date.now() + 8000); showQueueCancelUndo(); return; }
   if (o.type === 'queue_restored') { queueCancelUndo.delete(o.qid); toast('Queued message restored'); return; }
@@ -4568,7 +4676,7 @@ function messageText(m) {
 }
 function compactTranscript(messages, maxChars = 14000, maxMsgs = 28) {
   const rows = [];
-  for (const m of (messages || []).slice(-maxMsgs)) {
+  for (const m of (messages || []).filter((x) => !x.auto && !(x.role === 'user' && isAutoReminder(messageText(x)))).slice(-maxMsgs)) {
     let text = messageText(m).replace(/\s+\n/g, '\n').trim();
     if (!text) continue;
     if (text.length > 1800) text = text.slice(0, 900) + '\n[...trimmed...]\n' + text.slice(-700);
@@ -4579,7 +4687,7 @@ function compactTranscript(messages, maxChars = 14000, maxMsgs = 28) {
   return out;
 }
 function visibleConversationText() {
-  const rows = [...$('messages').querySelectorAll('.msg.user:not(.hidden), .msg.assistant')].map((m) => {
+  const rows = [...$('messages').querySelectorAll('.msg.user:not(.hidden):not(.autoTurn), .msg.assistant')].map((m) => {
     const role = m.classList.contains('user') ? 'You' : agentLabel(cur.agent);
     const text = cleanCopyText(m.dataset.rawText || '');
     return text ? `${role}:\n${text}` : null;

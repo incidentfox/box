@@ -30,6 +30,7 @@ import { applySettingsAction } from './dialog-settings.mjs';
 import { CodexExecEngine } from './codex-exec-engine.mjs';
 import { ClaudeExecEngine } from './claude-exec-engine.mjs';
 import { claudeModelContextWindow, DEFAULT_CLAUDE_MODEL, normalizeClaudeModel } from './claude-model.mjs';
+import { AUTO_TURN_KINDS, classifyClaudeUserRow } from './transcript-turns.mjs';
 import { codexResumeThreadActive, terminateCodexThreadProcesses } from './codex-processes.mjs';
 import { terminateProcessWithEscalation } from './process-termination.mjs';
 import { procTableSnapshot, procLinesFor } from './proc-table.mjs';
@@ -832,11 +833,13 @@ function sessionPreviewRead(file) {
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].trim()) continue;
       let o; try { o = JSON.parse(lines[i]); } catch { continue; }
-      if ((o.type === 'assistant' || o.type === 'user') && o.message && !isCompactSummaryEntry(o)) {
+      if (o.type === 'user' && o.message) {
+        const turn = classifyClaudeUserRow(o);
+        if (turn.kind === 'human' && turn.text) return turn.text.replace(/\s+/g, ' ').slice(0, 100);
+      } else if (o.type === 'assistant' && o.message) {
         const c = o.message.content;
-        let t = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
-        t = (t || '').trim();
-        if (t && !t.startsWith('<') && !t.startsWith('Caveat:')) return t.replace(/\s+/g, ' ').slice(0, 100);
+        const t = (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '').trim();
+        if (t) return t.replace(/\s+/g, ' ').slice(0, 100);
       }
     }
   } catch {}
@@ -871,9 +874,11 @@ function tailInfoRead(file) {
       if (!lastTs && o.timestamp) { const t = Date.parse(o.timestamp); if (t) lastTs = t; }
       if (!gotMsg && (o.type === 'assistant' || o.type === 'user') && o.message) {
         const c = o.message.content;
-        let t = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
+        const turn = o.type === 'user' ? classifyClaudeUserRow(o) : null;
+        let t = turn ? (turn.kind === 'human' ? turn.text : '')
+          : typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
         t = (t || '').trim();
-        if (t && !t.startsWith('<') && !t.startsWith('Caveat:')) {
+        if (t) {
           const role = o.message.role || o.type;
           preview = t.replace(/\s+/g, ' ').slice(0, 100);
           needsInput = role === 'assistant' && /[?？]["'）)\]]*\s*$/.test(t);
@@ -1226,7 +1231,7 @@ function conversationMarkdown({ title, agent = 'Claude', messages = [] }) {
   const safeTitle = title || 'conversation';
   const header = `# ${safeTitle}\n\nExported ${messages.length} messages\n\n`;
   const assistantName = agent === 'codex' ? 'Codex' : agent === 'gemini' ? 'Gemini' : agent === 'experiential' ? 'Experiential' : agent === 'deepseek' ? 'DeepSeek' : agent === 'agy' ? 'Antigravity' : agent === 'mac' ? 'Computer Use' : 'Claude';
-  const body = messages.map((m) => {
+  const body = messages.filter((m) => !m.auto).map((m) => {
     const role = m.role === 'user' ? '**You**' : `**${assistantName}**`;
     const text = (m.parts || []).filter((p) => p.t === 'text').map((p) => p.text).join('\n').trim();
     const tools = (m.parts || []).filter((p) => p.t === 'tool').map((p) => `\`[${p.name}]\``).join(' ');
@@ -2675,20 +2680,24 @@ function parseJsonlMessages(raw, onMessage = null, initialOffset = 0) {
           } else if (b.type === 'thinking') { /* skip */ }
         }
       }
-      const isToolResultOnly = Array.isArray(c) && c.every((b) => b.type === 'tool_result');
-      if (parts.length && !isToolResultOnly) {
+      const turn = role === 'user' ? classifyClaudeUserRow(o) : null;
+      if (turn && turn.kind === 'hidden') continue;
+      if (parts.length) {
         const firstText = parts.find((p) => p.t === 'text');
-        if (role === 'user' && firstText && (firstText.text.startsWith('<') || firstText.text.startsWith('Caveat:'))) continue;
+        // Automated rows stay in the list (indices, live-turn matching) as small markers.
+        const auto = turn && AUTO_TURN_KINDS.includes(turn.kind) ? { kind: turn.kind, label: turn.label } : null;
+        // A lone text block shows the classifier's display text (paste wrapper removed).
+        if (turn && turn.kind === 'human' && firstText && parts.filter((p) => p.t === 'text').length === 1) firstText.text = turn.text;
         // Attribution survives in the transcript itself as a leading "[Name] " tag, so
         // reopening a shared chat months later still shows who said what. Lift it back
         // out into a field and hand the UI clean text. Only names of real members
         // resolve, so an unrelated "[TODO] ..." line is left exactly as written.
         let author = null;
-        if (role === 'user' && firstText) {
+        if (role === 'user' && firstText && !auto) {
           const split = team.splitAuthorTag(firstText.text);
           if (split.author) { author = split.author; firstText.text = split.text; }
         }
-        const message = { role, parts, ts: o.timestamp || null, ...(author ? { author } : {}), ...(role === 'user' && isCompactSummaryEntry(o) ? { compacted: true } : {}) };
+        const message = { role, parts, ts: o.timestamp || null, ...(author ? { author } : {}), ...(auto ? { auto } : {}), ...(turn && turn.kind === 'compact' ? { compacted: true } : {}) };
         messages.push(message);
         if (onMessage) onMessage(message, sourceOffset);
       }
@@ -3375,17 +3384,11 @@ app.get('/api/sessions/:id/user-messages', requireAuth, async (req, res) => {
     for await (const line of rl) {
       if (!line.trim()) continue;
       let o; try { o = JSON.parse(line); } catch { continue; }
-      if (o.type !== 'user' || !o.message || isCompactSummaryEntry(o)) continue;
-      const c = o.message.content;
-      const isToolResultOnly = Array.isArray(c) && c.every((b) => b.type === 'tool_result');
-      if (isToolResultOnly) continue;
-      let text = '';
-      if (typeof c === 'string') text = c;
-      else if (Array.isArray(c)) {
-        for (const b of c) { if (b.type === 'text') text += (text ? '\n' : '') + b.text; }
-      }
-      text = text.replace(/^\[Image attached at .+?\]\n?/gm, '').trim();
-      if (!text || text.startsWith('<') || text.startsWith('Caveat:')) continue;
+      if (o.type !== 'user' || !o.message) continue;
+      const turn = classifyClaudeUserRow(o);
+      if (turn.kind !== 'human') continue;
+      const text = turn.text.replace(/^\[Image attached at .+?\]\n?/gm, '').trim();
+      if (!text) continue;
       messages.push({ text, ts: o.timestamp || null });
     }
   } catch (e) { return res.status(500).json({ error: String(e.message || e) }); }
@@ -4655,7 +4658,7 @@ function sessionIssueCounts(file) {
       txt = txt.trim();
       if (!txt) continue;
       // drop injected/system/hook/event user text that merely *names* tickets
-      if (o.type === 'user' && (INC_INJECT_RE.test(txt) || /New since your last turn|Needs your input/.test(txt) || isCompactSummaryEntry(o))) continue;
+      if (o.type === 'user' && (classifyClaudeUserRow(o).kind !== 'human' || INC_INJECT_RE.test(txt) || /New since your last turn|Needs your input/.test(txt))) continue;
       tallyIssues(txt, counts);
     }
   } catch {}
@@ -5115,9 +5118,9 @@ function onTailEvent(s, ev) {
   if (ev.kind === 'user') {
     // our own injected message echoes back as a user entry; skip one per inject.
     if (s.expectUserEcho > 0) { s.expectUserEcho--; return; }
-    if (ev.text && !ev.text.startsWith('<') && !ev.text.startsWith('Caveat:')) {
+    if (ev.text) {
       s.curText = ''; s.curTools = []; s.curParts = [];
-      bcast(s, { type: 'remote_user', text: ev.text });
+      bcast(s, { type: 'remote_user', text: ev.text, ...(ev.auto ? { auto: ev.auto } : {}) });
     }
     return;
   }
