@@ -298,7 +298,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       stopTaskFinisherForSession: (_id, state, reason) => { policy = stopTaskFinisher(policy, state, reason); },
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
       handleTaskFinisherFailureForSession: () => { policy = recordTaskFinisherFailure(policy); },
-      taskFinisherStopRequested: () => false,
+      taskFinisherStopRequested: () => false, taskFinisherStopRan: () => false,
       requestScheduleTick() {}, runWorker() {},
       s: session, msg: { taskFinisherArm: true, taskFinisherContinuation: true }, completedText: '',
     };
@@ -373,7 +373,7 @@ for (const sessionId of [undefined, 'test-resumed-session']) {
       killAgentProcess(_proc, signal) { terminated.push(signal); return true; },
       terminateProcessWithEscalation(proc, options) { options.signalProcess(proc, 'SIGTERM'); },
       requestScheduleTick() {}, runWorker() {},
-      taskFinisherStopRequested: () => false,
+      taskFinisherStopRequested: () => false, taskFinisherStopRan: () => false,
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
       handleTaskFinisherFailureForSession: () => { policy = recordTaskFinisherFailure(policy); },
       updateTaskFinisher: (_id, update) => { policy = update(policy); },
@@ -597,7 +597,7 @@ console.log('✅ codex-exec-engine.test.mjs passed');
       s: session, msg: { taskFinisherArm: true }, completedText: '', usageLimitExhausted,
       stopTaskFinisherForSession: (_id, state, reason) => { policy = stopTaskFinisher(policy, state, reason); },
       armTaskFinisherForSession: () => { policy = armTaskFinisher(policy); },
-      taskFinisherStopRequested: () => false, persist() {}, bcast() {}, queueView: s => s.queue,
+      taskFinisherStopRequested: () => false, taskFinisherStopRan: () => false, persist() {}, bcast() {}, queueView: s => s.queue,
       pushTextPart: (s, text) => s.curParts.push({ t: 'text', text }), contextForSession: () => ({}),
     };
     vm.createContext(context);

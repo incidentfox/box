@@ -41,10 +41,10 @@ import { CODEX_TUI_COMMANDS } from './codex-slash-commands.mjs';
 import {
   armTaskFinisher, clearTaskFinisherFailureCount, usageLimitExhausted, DEFAULT_CONTINUE_MESSAGE, dueWakeups, normalizeAutoContinue,
   noteTaskFinisherActivity, recordTaskFinisherFailure, shouldRunTaskFinisher, stopTaskFinisher,
-  taskFinisherStopRequested, validTimeZone,
+  taskFinisherIneligibleReason, taskFinisherStopRequested, validTimeZone,
 } from './session-scheduler.mjs';
 import {
-  clearTaskFinisherStop, ensureTaskFinisherStopScript, taskFinisherReminder, taskFinisherStopped,
+  clearTaskFinisherStop, ensureTaskFinisherStopScript, taskFinisherReminder, taskFinisherStopInvoked, taskFinisherStopped,
 } from './task-finisher-stop.mjs';
 import {
   codexRolloutHistory, codexRolloutMeta, codexRolloutState, tailCodexRollout,
@@ -3654,7 +3654,7 @@ app.put('/api/sessions/:id/autocontinue', ...scheduleRoute((id, agent, req) => {
     record.autoContinue = stopTaskFinisher(merged, 'stopped', 'Disabled by user');
   } else if (requested.arm === true || (!record.autoContinue.enabled && requested.enabled === true)) {
     clearTaskFinisherStops(id);
-    record.autoContinue = armTaskFinisher(merged);
+    record.autoContinue = armTaskFinisher(merged, new Date(), taskFinisherIneligibility(id));
   } else {
     record.autoContinue = merged;
   }
@@ -3691,9 +3691,28 @@ function clearTaskFinisherStops(id, session = rt(id)) {
 function taskFinisherStopCommand(session) {
   return sessionUsesTeamSandbox(session) ? TEAM_TASK_FINISHER_STOP_COMMAND : TASK_FINISHER_STOP_COMMAND;
 }
+function taskFinisherStopRan(s) {
+  const stopCommand = taskFinisherStopCommand(s);
+  return s.curParts.some((part) => part?.t === 'tool' && taskFinisherStopInvoked(part.detail?.command, stopCommand, HOME));
+}
+// Where a session says another agent or an automation owns it: a Box child/fork
+// (parentId), a Codex subagent or forked thread (rollout session_meta), or an
+// Automated-tab session (AUTO_DIRS / AUTO_PROMPT_PREFIXES).
+function taskFinisherIneligibility(id, session = rt(id)) {
+  const agent = session.agent || scheduledSessionAgent(id);
+  const codex = agent === 'codex' ? (loadCodex().sessions || {})[id] : null;
+  const meta = codex ? codexRolloutMeta(findCodexRollout(CODEX_HOME, id) || codex.transcriptPath) : null;
+  return taskFinisherIneligibleReason({
+    parentId: session.parentId || codex?.parentId || null,
+    codexSource: meta?.source,
+    forkedFromId: meta?.forkedFromId,
+    automated: AUTO_DIR_RE.test(session.cwd || '') || isAutoSession({ id, file: agent === 'claude' ? jsonlPath(id) : null, agent }),
+  });
+}
 function armTaskFinisherForSession(id) {
   clearTaskFinisherStops(id);
-  return updateTaskFinisher(id, (policy) => armTaskFinisher(policy));
+  const ineligible = taskFinisherIneligibility(id);
+  return updateTaskFinisher(id, (policy) => armTaskFinisher(policy, new Date(), ineligible));
 }
 function stopTaskFinisherForSession(id, state = 'stopped', reason = 'Stopped by user') {
   return updateTaskFinisher(id, (policy) => stopTaskFinisher(policy, state, reason));
@@ -5725,7 +5744,6 @@ app.post('/api/agent/enqueue', requireAuth, (req, res) => {
     parentId: body.parentId || null,
     parentTitle: body.parentTitle || '',
     force: !!body.force,
-    taskFinisherArm: body.mode !== 'bash',
   });
   res.json({ ok: true, key, qid, agent, cwd, title });
 });
@@ -6083,7 +6101,8 @@ async function runWorker(s) {
       try { msg.onComplete({ text: completedText, sessionId: s.sessionId || '', agent: s.agent || msg.agent || 'claude', error: s.lastTurnError || '', canceled: !!s.canceled }); } catch {}
     }
     if (s.sessionId && !s.canceled && !s.usageBlocked) {
-      if (taskFinisherStopRequested(completedText)) stopTaskFinisherForSession(s.sessionId, 'stopped', 'Stopped by agent /stop');
+      if (taskFinisherStopRan(s)) stopTaskFinisherForSession(s.sessionId, 'stopped', 'Stopped by the session stop command');
+      else if (taskFinisherStopRequested(completedText)) stopTaskFinisherForSession(s.sessionId, 'stopped', 'Stopped by agent /stop');
       else if (msg.taskFinisherArm) armTaskFinisherForSession(s.sessionId);
       else if (msg.taskFinisherContinuation) {
         if (s.lastTurnError) {

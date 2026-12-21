@@ -123,8 +123,17 @@ try {
   assert.equal(page.messages[0].parts[0].text, 'Latest turn');
   assert.ok(!JSON.stringify(page.messages).includes('private-context'));
   assert.deepEqual(codexRolloutMeta(file), {
-    id: 'thread-1', cwd: '/tmp/work', created: '2026-07-17T16:59:59Z', source: 'native', opening: 'Monitor calls', size: page.liveCursor,
+    id: 'thread-1', cwd: '/tmp/work', created: '2026-07-17T16:59:59Z', source: 'native', forkedFromId: '', opening: 'Monitor calls', size: page.liveCursor,
   });
+  // A Codex subagent thread names its parent in session_meta; auto-continue reads it.
+  const subagentFile = join(root, 'rollout-subagent.jsonl');
+  const subagentSource = { subagent: { thread_spawn: { parent_thread_id: 'thread-1', depth: 1 } } };
+  writeFileSync(subagentFile, [
+    { timestamp: '2026-07-17T17:01:00Z', type: 'session_meta', payload: { id: 'thread-2', cwd: '/tmp/work', source: subagentSource, forked_from_id: 'thread-1' } },
+    { timestamp: '2026-07-17T17:01:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Check one file' } },
+  ].map(JSON.stringify).join('\n') + '\n');
+  assert.deepEqual(codexRolloutMeta(subagentFile).source, subagentSource);
+  assert.equal(codexRolloutMeta(subagentFile).forkedFromId, 'thread-1');
   assert.deepEqual(parseCodexLiveEntry({ timestamp: 't', type: 'event_msg', payload: { type: 'agent_message', message: 'Done.', phase: 'final_answer' } }).map((e) => e.kind), ['text', 'turn_end']);
   assert.deepEqual(parseCodexLiveEntry({ timestamp: 't', type: 'event_msg', payload: { type: 'image_generation_end', status: 'completed', saved_path: '/tmp/generated/live.png', result: 'secret-base64' } }), [
     { kind: 'image', path: '/tmp/generated/live.png', alt: 'live.png', ts: 't' },

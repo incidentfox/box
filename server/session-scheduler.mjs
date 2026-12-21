@@ -2,6 +2,8 @@ export const DEFAULT_TIME_ZONE = 'America/Los_Angeles';
 export const DEFAULT_CONTINUE_MESSAGE = 'This is an automated message. Continue. If done already, run the command `bash ~/stop.sh` to stop future automated continuation reminders and prevent going in a loop.';
 
 const TERMINAL_STATES = new Set(['complete', 'blocked', 'needs_input', 'stopped', 'error']);
+export const MAX_TASK_FINISHER_CONTINUATIONS = 3;
+const CAP_REASON = `Stopped after ${MAX_TASK_FINISHER_CONTINUATIONS} automatic continuations`;
 
 export function validTimeZone(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
@@ -16,8 +18,12 @@ function nonNegativeInt(value, fallback = 0) {
 
 export function normalizeAutoContinue(raw = {}) {
   const enabled = raw.enabled !== false;
-  const armed = enabled && raw.armed === true;
-  const requestedState = String(raw.state || '').trim();
+  const continuationCount = nonNegativeInt(raw.continuationCount);
+  // An armed task that already sent its last allowed reminder is spent; a new user
+  // message re-arms it with a fresh count.
+  const capped = enabled && raw.armed === true && continuationCount >= MAX_TASK_FINISHER_CONTINUATIONS;
+  const armed = enabled && raw.armed === true && !capped;
+  const requestedState = capped ? 'stopped' : String(raw.state || '').trim();
   const state = armed
     ? (['watching', 'checking', 'continuing'].includes(requestedState) ? requestedState : 'watching')
     : (TERMINAL_STATES.has(requestedState) ? requestedState : 'ready');
@@ -25,9 +31,9 @@ export function normalizeAutoContinue(raw = {}) {
     enabled,
     armed,
     state,
-    reason: String(raw.reason || '').trim().slice(0, 300),
+    reason: capped ? CAP_REASON : String(raw.reason || '').trim().slice(0, 300),
     timeZone: validTimeZone(raw.timeZone) ? raw.timeZone : DEFAULT_TIME_ZONE,
-    continuationCount: nonNegativeInt(raw.continuationCount),
+    continuationCount,
     consecutiveFailureCount: nonNegativeInt(raw.consecutiveFailureCount),
     failoverModel: typeof raw.failoverModel === 'string' && raw.failoverModel ? raw.failoverModel : null,
     message: DEFAULT_CONTINUE_MESSAGE,
@@ -38,9 +44,20 @@ export function normalizeAutoContinue(raw = {}) {
   };
 }
 
-export function armTaskFinisher(policy = {}, now = new Date()) {
+// Auto-continue serves only a top-level chat a person drives in Box. A session that
+// another agent or an automation owns gets the reason it never arms.
+export function taskFinisherIneligibleReason({ parentId = null, codexSource = null, forkedFromId = '', automated = false } = {}) {
+  if (parentId) return 'Off for child threads';
+  if (codexSource && typeof codexSource === 'object' && codexSource.subagent) return 'Off for Codex subagent threads';
+  if (forkedFromId) return 'Off for forked threads';
+  if (automated) return 'Off for automated sessions';
+  return '';
+}
+
+export function armTaskFinisher(policy = {}, now = new Date(), ineligibleReason = '') {
   const normalized = normalizeAutoContinue(policy);
   if (!normalized.enabled) return normalized;
+  if (ineligibleReason) return stopTaskFinisher(normalized, 'stopped', ineligibleReason, now);
   const at = now.getTime();
   return {
     ...normalized,
