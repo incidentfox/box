@@ -50,7 +50,7 @@ const fixtureModel = (id, label, efforts = ['low', 'medium', 'high', 'xhigh', 'm
 mkdirSync(join(tempHome, '.cc-mobile'));
 writeFileSync(join(tempHome, '.cc-mobile/model-catalog.json'), JSON.stringify({
   codex: { updatedAt: Date.now(), models: [{ ...fixtureModel('gpt-6.3-astra', 'GPT-6.3 Astra'), isDefault: true }, fixtureModel('gpt-6.2-sol', 'GPT-6.2 Sol'), fixtureModel('gpt-6.2-astra', 'GPT-6.2 Astra'), fixtureModel('gpt-6.1-sol', 'GPT-6.1 Sol'), fixtureModel('gpt-6-sol', 'GPT-6 Sol'), fixtureModel('gpt-5.6-sol', 'GPT-5.6 Sol')] },
-  claude: { updatedAt: Date.now(), models: [fixtureModel('claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high', 'xhigh', 'max']), fixtureModel('claude-test-9-1', 'Test model without effort', [])] },
+  claude: { updatedAt: Date.now(), models: [fixtureModel('claude-opus-5-6', 'Claude Opus 5.6', ['low', 'medium', 'high', 'xhigh', 'max']), fixtureModel('claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high', 'xhigh', 'max']), fixtureModel('claude-sonnet-5-6', 'Claude Sonnet 5.6', ['low', 'medium', 'high', 'xhigh', 'max']), fixtureModel('claude-test-9-1', 'Test model without effort', [])] },
 }));
 const child = spawn(process.execPath, ['server/index.mjs'], {
   cwd: ROOT,
@@ -100,9 +100,13 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('#agentChip').click();
   await page.locator('.sheetRow').filter({ hasText: 'Claude' }).first().click();
+  await page.locator('#agentLabel').filter({ hasText: 'Claude Opus 5.6 · medium' }).waitFor();
   await page.locator('#agentChip').click();
   await page.locator('.sheetRow').filter({ hasText: 'Current agent' }).click();
   await page.locator('#sheetInner h3').filter({ hasText: 'Claude model' }).waitFor();
+  await page.locator('.sheetRow').filter({ hasText: 'Claude Sonnet 5.6' }).waitFor();
+  if (await page.locator('.sheetRow').filter({ hasText: 'Claude Opus 5.5' }).count()) throw Error('Retired default leaked into Claude menu');
+  await page.screenshot({ path: join(tmpdir(), 'box-claude-models.png'), fullPage: true });
   await page.locator('.sheetRow').filter({ hasText: 'Test model without effort' }).click();
   if (await page.locator('.sheetRow').filter({ hasText: /^Max$/ }).count()) throw Error('Unsupported Claude effort remained visible');
   const cfg = await page.evaluate(() => cur.settings.claude);
