@@ -73,3 +73,10 @@ test('live capabilities support future models and unsupported effort is cleared'
   assert.equal(ctx.clamp('simple', 'high'), '');
   delete ctx.activeCatalog;
 });
+
+test('offline Claude list offers Fable 5.2 only', () => {
+  const from = app.indexOf('const CLAUDE_MODELS = [');
+  const list = vm.runInNewContext(app.slice(from + 'const CLAUDE_MODELS = '.length, app.indexOf('];', from) + 1));
+  const fable = Array.from(list).filter((m) => /fable/i.test(m.id));
+  assert.deepEqual(fable.map((m) => [m.id, m.label]), [['claude-fable-5-2', 'Claude Fable 5.2']]);
+});
