@@ -128,6 +128,22 @@ function startServer({ port, home, fakeBin }) {
   });
 }
 
+// Resolves once the process has exited and its stdout/stderr have closed, so every byte
+// it wrote has reached the data listeners. Safe to call more than once.
+function stopServer(child) {
+  if (!child.stopped) {
+    child.stopped = new Promise((resolveStop) => {
+      if (child.exitCode != null || child.signalCode != null) {
+        if (child.stdout.closed && child.stderr.closed) return resolveStop();
+      }
+      const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 3000);
+      child.once('close', () => { clearTimeout(force); resolveStop(); });
+      try { child.kill('SIGTERM'); } catch {}
+    });
+  }
+  return child.stopped;
+}
+
 function smokeTurn(base, token, { key, cwd, agent, model, deadline }) {
   return new Promise((resolveTurn, reject) => {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(token)}`);
@@ -222,6 +238,9 @@ try {
     }
     results.push(result);
   }
+  // A log line written just before the final frame can still sit in the pipe when the
+  // turn resolves. Stop the server and drain both pipes before scanning its output.
+  await stopServer(server);
   if (stdout.includes(TOKEN) || stderr.includes(TOKEN)) {
     throw new Error('server logs exposed the authentication token');
   }
@@ -247,11 +266,7 @@ try {
   }, true);
   process.exitCode = 1;
 } finally {
-  if (server) {
-    try { server.kill('SIGTERM'); } catch {}
-    await wait(300);
-    if (server.exitCode == null && server.signalCode == null) { try { server.kill('SIGKILL'); } catch {} }
-  }
+  if (server) await stopServer(server);
   if (!v.keep) {
     try { rmSync(tmp, { recursive: true, force: true }); } catch {}
   } else {
