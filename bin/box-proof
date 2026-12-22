@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Stage inspected, public-safe synthetic media in Box and print inline Markdown.
+
+With cloud media configured (~/.config/box/media.env, see docs/media-cloud-playback.md)
+the file goes to private S3 under box-media/, is verified by SHA-256 readback, and
+Box plays it through a presigned URL. Nothing is written to the media disk except a
+small sidecar. Without that config, the file is copied to the media disk as before.
+
+  box-proof TASK REVISION LABEL FILE    publish one review file
+  box-proof --offload PATH...           move existing media files to the cloud:
+                                        upload, verify, then delete the local copy
+"""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+MIB = 1024 * 1024
+IMAGES = {'jpg':'JPEG', 'jpeg':'JPEG', 'png':'PNG', 'webp':'WEBP', 'gif':'GIF'}
+VIDEOS = {'mp4', 'webm'}
+TYPES = {'jpg':'image/jpeg', 'jpeg':'image/jpeg', 'png':'image/png', 'webp':'image/webp', 'gif':'image/gif',
+         'mp4':'video/mp4', 'webm':'video/webm'}
+CONFIG = Path(os.environ.get('BOX_MEDIA_CONFIG', Path.home() / '.config/box/media.env'))
+PREFIX = 'box-media/'
+
+
+def read_env(path, keys=None):
+    out = {}
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        m = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$', line)
+        if m and (keys is None or m.group(1) in keys):
+            out[m.group(1)] = m.group(2).strip('"\'')
+    return out
+
+
+def media_config():
+    cfg = read_env(CONFIG)
+    cfg.update({k: v for k, v in os.environ.items() if k.startswith('BOX_MEDIA_')})
+    cfg.setdefault('BOX_MEDIA_ROOT', '/mnt/data')
+    cfg.setdefault('BOX_MEDIA_REGION', 'us-west-2')
+    return cfg
+
+
+def validate(file, suffix):
+    if suffix in IMAGES:
+        from PIL import Image
+        with Image.open(file, formats=[IMAGES[suffix]]) as image:
+            image.verify()
+        with Image.open(file) as image:
+            image.load()
+        return
+    data = json.loads(subprocess.check_output([
+        'ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+        '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
+        '-select_streams', 'v:0', '-show_entries',
+        'format=format_name,duration:stream=codec_name,pix_fmt',
+        '-of', 'json', str(file)], timeout=12))
+    media = data['format']
+    if suffix not in media['format_name'].split(',') or not data['streams']:
+        raise ValueError('Expected an actual video in the named format')
+    video = data['streams'][0]
+    if suffix == 'mp4' and (video['codec_name'], video['pix_fmt']) != ('h264', 'yuv420p'):
+        raise ValueError('Use H.264 MP4 with -pix_fmt yuv420p -movflags +faststart for iPhone')
+    if not 0 < float(media.get('duration', 0)) <= 90:
+        raise ValueError('Choose a short clip (up to 90 seconds)')
+
+
+class Cloud:
+    """Write side: the owner's factory credential. Box signs reads with its own key."""
+
+    def __init__(self, cfg):
+        import boto3
+        self.bucket = cfg['BOX_MEDIA_BUCKET']
+        self.region = cfg['BOX_MEDIA_REGION']
+        self.root = Path(cfg['BOX_MEDIA_ROOT']).resolve()
+        self.index = Path(cfg.get('BOX_MEDIA_INDEX', Path.home() / '.factory/artifact-archive-index/box-media/box-proof.jsonl'))
+        creds = read_env(cfg.get('BOX_MEDIA_WRITER_ENV', '/run/software-factory/secrets.env'),
+                         {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'})
+        if len(creds) != 2:
+            raise ValueError('Cloud media writer credential is unavailable')
+        self.s3 = boto3.client('s3', region_name=self.region, aws_access_key_id=creds['AWS_ACCESS_KEY_ID'],
+                               aws_secret_access_key=creds['AWS_SECRET_ACCESS_KEY'])
+
+    def rel(self, path):
+        rel = Path(path).resolve().relative_to(self.root)
+        if any(part.startswith('.') for part in rel.parts):
+            raise ValueError(f'Refusing hidden path {rel}')
+        return rel.as_posix()
+
+    def sidecar(self, rel):
+        return self.root / '.box-media' / (rel + '.json')
+
+    def existing(self, rel):
+        try:
+            return json.loads(self.sidecar(rel).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def remote_sha(self, key, version=None):
+        args = {'Bucket': self.bucket, 'Key': key, **({'VersionId': version} if version else {})}
+        digest = hashlib.sha256()
+        size = 0
+        for chunk in self.s3.get_object(**args)['Body'].iter_chunks(4 * MIB):
+            digest.update(chunk)
+            size += len(chunk)
+        return digest.hexdigest(), size
+
+    def upload(self, rel, fileobj, sha256, size):
+        """Upload once, verify by readback and record the sidecar. Never overwrites."""
+        key = PREFIX + rel
+        suffix = rel.rsplit('.', 1)[-1].lower()
+        entry = self.existing(rel)
+        if entry:
+            if entry.get('sha256') != sha256:
+                raise ValueError(f'{rel}: that name already holds different evidence. Choose another label.')
+            return entry
+        version = None
+        try:
+            head = self.s3.head_object(Bucket=self.bucket, Key=key)
+        except self.s3.exceptions.ClientError as error:
+            if error.response.get('Error', {}).get('Code') not in ('404', 'NoSuchKey', 'NotFound'):
+                raise
+            head = None
+        if head:
+            if head.get('Metadata', {}).get('sha256') != sha256:
+                raise ValueError(f'{rel}: s3://{self.bucket}/{key} already holds different bytes')
+            version = head.get('VersionId')
+        else:
+            fileobj.seek(0)
+            put = self.s3.put_object(Bucket=self.bucket, Key=key, Body=fileobj, ContentLength=size,
+                                     ContentType=TYPES.get(suffix, 'application/octet-stream'),
+                                     ServerSideEncryption='AES256', Metadata={'sha256': sha256})
+            version = put.get('VersionId')
+        remote, remote_size = self.remote_sha(key, version)
+        if (remote, remote_size) != (sha256, size):
+            raise ValueError(f'{rel}: readback mismatch, keeping the local copy')
+        entry = {'bucket': self.bucket, 'region': self.region, 'key': key, 'version_id': version,
+                 'sha256': sha256, 'size': size, 'content_type': TYPES.get(suffix, 'application/octet-stream'),
+                 'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+        side = self.sidecar(rel)
+        side.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', dir=side.parent, delete=False) as tmp:
+            json.dump(entry, tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, side)
+        self.index.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.index, 'a') as log:
+            log.write(json.dumps({'path': str(self.root / rel), **entry}) + '\n')
+        return entry
+
+
+def file_sha(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(4 * MIB), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def publish(task, revision, label, source):
+    for part in (task, revision, label):
+        if not re.fullmatch('[a-z0-9][a-z0-9-]{0,39}', part):
+            raise ValueError('Use 1–40 lowercase letters, digits and hyphens per name')
+    suffix = source.suffix.lower().lstrip('.')
+    if suffix not in IMAGES and suffix not in VIDEOS:
+        raise ValueError('Use PNG, JPG, WEBP, GIF, MP4 or WebM')
+    cfg = media_config()
+    root = Path(cfg['BOX_MEDIA_ROOT'])
+    prefix = f'{task}-{revision}-'
+    dest = root / f'{prefix}{label}.{suffix}'
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 25 * MIB:
+            raise ValueError('Use a regular file up to 25 MiB')
+        content = f.read(25 * MIB + 1)
+        if len(content) != info.st_size:
+            raise ValueError('Source changed during copy')
+    directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if dest.is_symlink():
+            raise ValueError('Refusing destination symlink')
+        if cfg.get('BOX_MEDIA_BUCKET'):
+            if dest.exists() and dest.read_bytes() != content:
+                raise ValueError('That name already holds different evidence. Choose another label.')
+            with tempfile.NamedTemporaryFile(suffix='.' + suffix) as tmp:
+                tmp.write(content)
+                tmp.flush()
+                validate(Path(tmp.name), suffix)
+            Cloud(cfg).upload(dest.name, io.BytesIO(content), hashlib.sha256(content).hexdigest(), len(content))
+        elif dest.exists():
+            if not dest.is_file() or dest.stat().st_size != len(content) or dest.read_bytes() != content:
+                raise ValueError('That name already holds different evidence. Choose another label.')
+            validate(dest, suffix)
+        else:
+            sizes = {p.name: p.lstat().st_size for p in root.iterdir()
+                     if p.suffix[1:].lower() in IMAGES.keys() | VIDEOS and p.is_file() and not p.is_symlink()}
+            if sum(v for k, v in sizes.items() if k.startswith(prefix)) + len(content) > 50 * MIB:
+                raise ValueError('50 MiB per task/revision. Trim or re-encode the clip.')
+            if sum(sizes.values()) + len(content) > 2048 * MIB:
+                raise ValueError('Box media reached 2 GiB. Review retention before staging more.')
+            with tempfile.NamedTemporaryFile(dir=root, suffix='.' + suffix) as tmp:
+                tmp.write(content)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                validate(Path(tmp.name), suffix)
+                os.link(tmp.name, dest)
+    finally:
+        os.close(directory)
+    marker = '!' if suffix in IMAGES else ''
+    return f"{marker}[{label.replace('-', ' ')}](sandbox:{dest})"
+
+
+def offload(paths, keep=False):
+    """Upload existing media, verify it, then remove the local copy. Prints one JSON line per file."""
+    cfg = media_config()
+    if not cfg.get('BOX_MEDIA_BUCKET'):
+        raise ValueError(f'Cloud media is not configured in {CONFIG}')
+    cloud = Cloud(cfg)
+    failed = 0
+    for raw in paths:
+        path = Path(raw)
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('not a regular file')
+            if path.suffix[1:].lower() not in TYPES:
+                raise ValueError('not a supported media type')
+            rel = cloud.rel(path)
+            sha = file_sha(path)
+            size = path.stat().st_size
+            with open(path, 'rb') as f:
+                entry = cloud.upload(rel, f, sha, size)
+            # Delete only the exact bytes that were verified in the bucket.
+            if not keep:
+                if file_sha(path) != entry['sha256'] or cloud.remote_sha(entry['key'], entry.get('version_id'))[0] != entry['sha256']:
+                    raise ValueError('changed during offload, keeping the local copy')
+                path.unlink()
+            print(json.dumps({'path': str(path.resolve()), 'size': size, 'sha256': sha, 'key': entry['key'],
+                              'version_id': entry.get('version_id'), 'local_removed': not keep}), flush=True)
+        except Exception as error:  # report and continue with the next file
+            failed += 1
+            print(json.dumps({'path': str(path), 'error': str(error)}), file=sys.stderr, flush=True)
+    return failed
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == '--offload':
+        parser = argparse.ArgumentParser(prog='box-proof --offload')
+        parser.add_argument('--keep-local', action='store_true')
+        parser.add_argument('paths', nargs='+')
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            sys.exit(1 if offload(args.paths, args.keep_local) else 0)
+        except ValueError as error:
+            parser.error(str(error))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog='Review pixels and audio first. No PHI or secrets. Keep the source manifest.')
+    parser.add_argument('task')
+    parser.add_argument('revision', help='tested short SHA or unique run ID')
+    parser.add_argument('label', help='descriptive slug, e.g. mobile-save')
+    parser.add_argument('file', type=Path)
+    args = parser.parse_args()
+    try:
+        print(publish(args.task, args.revision, args.label, args.file))
+    except Exception as error:
+        parser.error(str(error))

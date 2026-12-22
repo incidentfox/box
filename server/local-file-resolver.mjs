@@ -18,6 +18,8 @@ export function createLocalFileResolver({
   UPLOAD_DIR = join(STATE_DIR, 'uploads'),
   defaultCwd = HOME,
   searchRoots = [],
+  // Files kept in cloud storage instead of on disk: path -> { size, mtime } or null.
+  remoteFile = () => null,
 } = {}) {
   const DEFAULT_CWD = defaultCwd || HOME;
 
@@ -34,10 +36,10 @@ export function createLocalFileResolver({
   function localFileResult(path) {
     try {
       const st = statSync(path);
-      return st.isFile() ? { found: true, path, size: st.size, mtime: st.mtimeMs } : null;
-    } catch {
-      return null;
-    }
+      if (st.isFile()) return { found: true, path, size: st.size, mtime: st.mtimeMs };
+    } catch {}
+    const remote = remoteFile(path);
+    return remote ? { found: true, path, size: remote.size, mtime: remote.mtime, cloud: true } : null;
   }
 
   function uniqueSearchRoots(cwd = DEFAULT_CWD, raw = '') {
