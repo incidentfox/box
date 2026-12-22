@@ -63,6 +63,7 @@ import { renderMeetingContextForIssue } from './meeting-context.mjs';
 import { registerVoiceAssistant } from './voice-assistant.mjs';
 import { slackConfigured } from './slack-context.mjs';
 import { cleanPathToken, createLocalFileResolver, FILE_SEARCH_EXT_RE } from './local-file-resolver.mjs';
+import { createCloudMedia } from './cloud-media.mjs';
 import { sortFsEntries } from './fs-entry-sort.mjs';
 import { completedAllClearWatchdog } from './watchdog-all-clear.mjs';
 import { claudeOpeningPrompt, codexOpeningPrompt, createOpeningCache, matchAutoPrompt, parseAutoPromptRules } from './auto-prompt.mjs';
@@ -181,7 +182,7 @@ mkdirSync(SESS_ATT_DIR, { recursive: true });
 const sessionAttFile = (sessionId) => join(SESS_ATT_DIR, `${String(sessionId).replace(/[^\w.-]/g, '_')}.md`);
 const sessionAttOff = (sessionId) => join(SESS_ATT_DIR, `${String(sessionId).replace(/[^\w.-]/g, '_')}.off`);
 
-const localFileResolver = () => createLocalFileResolver({ HOME, STATE_DIR, UPLOAD_DIR, defaultCwd: DEFAULT_CWD });
+const localFileResolver = () => createLocalFileResolver({ HOME, STATE_DIR, UPLOAD_DIR, defaultCwd: DEFAULT_CWD, remoteFile: (p) => CLOUD_MEDIA.lookup(p) });
 const expandLocalPathToken = (raw, cwd = DEFAULT_CWD) => localFileResolver().expandLocalPathToken(raw, cwd);
 const resolveLocalFileReference = (raw, cwd = DEFAULT_CWD) => localFileResolver().resolveLocalFileReference(raw, cwd);
 
@@ -202,6 +203,12 @@ const extraEnv = loadEnvFile(process.env.EXTRA_ENV_FILE || localEnv.EXTRA_ENV_FI
 // Resolve a config value from (in order) the process env, .env, then the extra env file.
 const cfg = (k, d = '') => process.env[k] || localEnv[k] || extraEnv[k] || d;
 const REPORT_DIR = cfg('BOX_REPORT_DIR', DEFAULT_REPORT_DIR);
+// Review media uploaded by box-proof to private S3 (server/cloud-media.mjs). Only the
+// path of the read-only signing key is configured; the key itself stays out of process.env.
+const CLOUD_MEDIA = createCloudMedia({
+  root: cfg('BOX_MEDIA_ROOT', '/mnt/data'),
+  readerFile: cfg('BOX_MEDIA_READER_FILE', join(HOME, '.config', 'box', 'media-reader.env')),
+});
 rcEngine.permissionMode = cfg('CLAUDE_PERMISSION_MODE');
 
 const PORT = Number(cfg('PORT', 7321));
@@ -4809,6 +4816,18 @@ app.get('/api/report', requireAuth, (req, res) => {
 });
 app.get('/api/raw', requireAuth, (req, res) => {
   const p = resolve(req.query.path || '');
+  const cloud = CLOUD_MEDIA.lookup(p);
+  if (cloud) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    // A presigned URL is valid for GET only, so answer HEAD (file-size probes) here.
+    if (req.method === 'HEAD') {
+      res.setHeader('Content-Length', String(cloud.size));
+      if (cloud.content_type) res.type(cloud.content_type);
+      return res.status(200).end();
+    }
+    const url = CLOUD_MEDIA.signedUrl(p, { download: !!req.query.dl, filename: basename(p) });
+    return url ? res.redirect(302, url) : res.status(503).json({ error: 'cloud media signing key unavailable' });
+  }
   try { if (!statSync(p).isFile()) return res.status(404).end(); } catch { return res.status(404).end(); }
   if (req.query.dl) res.setHeader('Content-Disposition', `attachment; filename="${basename(p)}"`);
   // short freshness window + ETag revalidation after: chat re-renders re-request the same
