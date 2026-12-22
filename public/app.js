@@ -78,11 +78,14 @@ const AGENT_META = {
 const AGENT_LABEL = Object.fromEntries(Object.entries(AGENT_META).map(([k, v]) => [k, v.label]));
 // Shorthands and retired defaults; settings holding one of these move to the current default.
 const LEGACY_CLAUDE_MODELS = new Set(['opus', 'claude-opus-5', 'claude-opus-5[1m]', 'claude-opus-5-5']);
+// Fable has one picker entry (server/claude-model.mjs keeps the same list).
+const FABLE_MODEL = 'claude-fable-5-2';
+const LEGACY_FABLE_MODELS = new Set(['fable', 'claude-fable-5', 'claude-fable-5[1m]', 'claude-fable-5-1', 'claude-fable-5-1[1m]']);
 const DEFAULT_CONTEXT_WINDOW = { codex: 258400, claude: 1000000, gemini: 1000000, experiential: 1050000, deepseek: 65536, agy: 1000000, mac: 258400 };
 function defaultContextWindow(agent) {
   const model = String(((cur.settings || {})[agent] || {}).model || '').toLowerCase();
   if ((agent === 'codex' || agent === 'experiential' || agent === 'mac') && (!model || model === 'gpt-6-astra' || /^gpt-6\.[123]-(?:sol|astra|terra)$/.test(model) || model === 'gpt-6-sol' || model.startsWith('gpt-5.6'))) return 1050000;
-  if (agent === 'claude') return (model === DEFAULT_SETTINGS.claude.model || /\[1m\]$/.test(model)) ? 1000000 : 200000;
+  if (agent === 'claude') return (model === DEFAULT_SETTINGS.claude.model || model === FABLE_MODEL || /\[1m\]$/.test(model)) ? 1000000 : 200000;
   return DEFAULT_CONTEXT_WINDOW[agent];
 }
 const agentLabel = (agent) => (AGENT_META[agent] && AGENT_META[agent].label) || 'Claude';
@@ -3952,6 +3955,7 @@ function normalizeSettings(settings) {
   const deepseekEffort = ['low', 'high', 'max'].includes(deepseek.reasoningEffort) ? deepseek.reasoningEffort : DEFAULT_SETTINGS.deepseek.reasoningEffort;
   const claude = { ...DEFAULT_SETTINGS.claude, ...((settings && settings.claude) || {}) };
   if (!claude.model || LEGACY_CLAUDE_MODELS.has(claude.model)) claude.model = DEFAULT_SETTINGS.claude.model;
+  else if (LEGACY_FABLE_MODELS.has(claude.model)) claude.model = FABLE_MODEL;
   return {
     codex: { ...DEFAULT_SETTINGS.codex, ...((settings && settings.codex) || {}) },
     gemini: { ...DEFAULT_SETTINGS.gemini, ...((settings && settings.gemini) || {}) },
@@ -5000,7 +5004,7 @@ function activeCatalog(provider, all = false) {
 }
 function modelChoices(provider, fallback, selected) {
   const discovered = activeCatalog(provider);
-  const choices = (discovered.length ? [...discovered] : [...fallback]).filter((m) => provider !== 'claude' || !LEGACY_CLAUDE_MODELS.has(m.id));
+  const choices = (discovered.length ? [...discovered] : [...fallback]).filter((m) => provider !== 'claude' || !(LEGACY_CLAUDE_MODELS.has(m.id) || LEGACY_FABLE_MODELS.has(m.id)));
   if (selected && !choices.some((m) => m.id === selected)) choices.push(activeCatalog(provider, true).find((m) => m.id === selected) || { id: selected, label: selected, desc: 'Current selection · retained for this chat' });
   return choices;
 }
@@ -5087,7 +5091,7 @@ const clampCodexEffort = (model, effort, live = true) => {
 const CLAUDE_MODELS = [
   { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', desc: 'Default · 1M context · long-running coding and knowledge work' },
   { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', desc: 'Faster, lower cost' },
-  { id: 'claude-fable-5-1[1m]', label: 'Claude Fable 5.1 (1M)', desc: 'Fast, fewer check-ins' },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', desc: 'Most capable · 1M context · fewer check-ins' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', desc: 'Fast lightweight tasks' },
 ];
 const CLAUDE_EFFORTS = [
