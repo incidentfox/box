@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import multer from 'multer';
-import { RCEngine, tail as tailJsonl, readAll as readJsonl, projectsBases, pgrepFull, pidCwd, isCompactSummaryEntry } from './rc-engine.mjs';
+import { RCEngine, tail as tailJsonl, projectsBases, pgrepFull, pidCwd, isCompactSummaryEntry } from './rc-engine.mjs';
 import { rescueSessions, systemdUserAvailable } from './session-scope.mjs';
 import { buildChildEnv } from './child-env.mjs';
 import * as accounts from './accounts.mjs';
@@ -5341,8 +5341,7 @@ function ensureTail(s, fromLine, codexFromOffset = null) {
   }
   const begin = (jf) => {
     if (s.tailStop) return;
-    const start = fromLine != null ? fromLine : readJsonl(jf).lines;
-    s.tailStop = tailJsonl(jf, start, (ev) => onTailEvent(s, ev));
+    s.tailStop = tailJsonl(jf, fromLine, (ev) => onTailEvent(s, ev));
   };
   // For a brand-new chat the pre-minted session id makes session_p resolve at SPAWN —
   // before claude has created the JSONL — and we don't yet know which account/cwd it'll
