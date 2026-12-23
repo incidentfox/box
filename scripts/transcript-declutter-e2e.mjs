@@ -85,8 +85,8 @@ try {
   await page.getByText(TITLE, { exact: true }).first().click();
   await page.locator('#messages').getByText('Final answer.').waitFor();
   await page.waitForTimeout(300);
-  const markers = await page.locator('.msg.autoTurn').allTextContents();
-  assert.deepEqual(markers.map((t) => t.replace(/\d{1,2}:\d{2}.*$/, '').trim()),
+  const markers = await page.locator('.msg.autoTurn .autoTurnLabel').allTextContents();
+  assert.deepEqual(markers.map((t) => t.trim()),
     ['Skill loaded · impeccable', 'Background command "Browser check" completed (exit code 0)', 'Auto-continued', 'Auto-continued']);
   const bubbles = await page.locator('.msg.user:not(.autoTurn) .body').allTextContents();
   assert.deepEqual(bubbles.map((t) => t.trim()), ['Add a dark mode toggle and verify it.', 'Pasted follow-up from a person.']);

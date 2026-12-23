@@ -764,32 +764,68 @@ export function parseEntry(o) {
   return out;
 }
 
-// Read all entries currently in the file (for backfill), returning {events, lines}.
-export function readAll(jsonl) {
-  let raw = '';
-  try { raw = fs.readFileSync(jsonl, 'utf8'); } catch { return { events: [], lines: 0 }; }
-  const lines = raw.split('\n').filter(Boolean);
-  const events = [];
-  for (const l of lines) { try { events.push(...parseEntry(JSON.parse(l))); } catch {} }
-  return { events, lines: lines.length };
+const TAIL_CHUNK = 1024 * 1024;
+
+// Byte offset just past the last newline, i.e. where the next complete line starts.
+function lastLineEnd(fd, size) {
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  for (let end = size; end > 0;) {
+    const start = Math.max(0, end - buf.length);
+    const n = fs.readSync(fd, buf, 0, end - start, start);
+    const nl = buf.subarray(0, n).lastIndexOf(10);
+    if (nl >= 0) return start + nl + 1;
+    end = start;
+  }
+  return 0;
 }
 
-// Follow a JSONL from a given line offset, emitting events as new lines append.
-// Returns a stop() function. Robust to truncation/replacement (re-reads).
+// Follow a JSONL, emitting events as new lines append. fromLine skips that many
+// non-empty lines; null starts at the current end of the file. Returns a stop() function.
+// Only appended bytes are read: transcripts reach hundreds of MB and this runs on the
+// server's event loop every second (INC-2710). A line is emitted once its newline lands.
 export function tail(jsonl, fromLine, onEvent) {
-  let offset = fromLine || 0;
+  let skip = fromLine || 0;
+  let atEnd = fromLine == null;
+  let pos = 0;          // bytes read so far
+  let ino = null;
+  let partial = [];     // chunks of the line still waiting for its newline
   let reading = false;
+
+  const onLine = (buf) => {
+    const line = buf.toString('utf8');
+    if (!line) return;
+    if (skip > 0) { skip--; return; }
+    try { for (const ev of parseEntry(JSON.parse(line))) onEvent(ev); } catch {}
+  };
   const pump = () => {
     if (reading) return; reading = true;
-    let raw = '';
-    try { raw = fs.readFileSync(jsonl, 'utf8'); } catch { reading = false; return; }
-    const lines = raw.split('\n').filter(Boolean);
-    if (lines.length < offset) offset = 0; // file shrank/replaced -> re-sync
-    for (let i = offset; i < lines.length; i++) {
-      try { for (const ev of parseEntry(JSON.parse(lines[i]))) onEvent(ev); } catch {}
+    let fd = null;
+    try {
+      const st = fs.statSync(jsonl);
+      if (st.size === pos && st.ino === ino) return;
+      fd = fs.openSync(jsonl, 'r');
+      const { size, ino: openIno } = fs.fstatSync(fd);
+      if (atEnd) { pos = lastLineEnd(fd, size); atEnd = false; }
+      else if (size < pos) { pos = 0; skip = 0; partial = []; } // truncated/replaced -> re-sync
+      ino = openIno;
+      const buf = Buffer.allocUnsafe(Math.min(TAIL_CHUNK, Math.max(1, size - pos)));
+      for (let n; (n = fs.readSync(fd, buf, 0, buf.length, pos)) > 0;) {
+        pos += n;
+        let from = 0;
+        for (let nl; (nl = buf.subarray(0, n).indexOf(10, from)) >= 0; from = nl + 1) {
+          const piece = buf.subarray(from, nl);
+          onLine(partial.length ? Buffer.concat([...partial, piece]) : piece);
+          partial = [];
+        }
+        if (from < n) partial.push(Buffer.from(buf.subarray(from, n)));
+      }
+    } catch (e) {
+      if (e && e.code === 'ENOENT') atEnd = false; // created later: everything in it is new
     }
-    offset = lines.length;
-    reading = false;
+    finally {
+      if (fd != null) { try { fs.closeSync(fd); } catch {} }
+      reading = false;
+    }
   };
   pump();
   let watcher = null;
