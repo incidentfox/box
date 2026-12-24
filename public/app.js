@@ -488,6 +488,7 @@ $('toBottom').onclick = () => scrollBottom(true);
 /* ---------- SVG icons (native-style) ---------- */
 const SVG = (p, o = {}) => `<svg viewBox="0 0 24 24" fill="${o.fill || 'none'}" stroke="${o.fill ? 'none' : 'currentColor'}" stroke-width="${o.w || 2}" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const ICONS = {
+  key: SVG('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M15.5 7.5L18 10"/>'),
   plus: SVG('<path d="M12 5v14M5 12h14"/>'),
   back: SVG('<path d="M15 5l-7 7 7 7"/>', { w: 2.3 }),
   power: SVG('<path d="M12 4v8M7.5 7a8 8 0 1 0 9 0"/>'),
@@ -778,6 +779,9 @@ function reportPreview(path, label) {
     `<iframe class="mdReportFrame" sandbox="" referrerpolicy="no-referrer" loading="lazy" title="Report: ${mdAttr(label)}" src="${mdAttr(url)}"></iframe>` +
     `</span>`;
 }
+// A box-secret link in a reply → a card that takes the value outside the chat. What it
+// asks for and where it goes come from the server, never from the message text.
+const SECRET_LINK_RE = /^(?:https?:\/\/[^/]+)?\/secret\/([0-9a-f]{24})$/;
 function filePreviewChip(absPath, label) {
   const expanded = expandBoxPath(absPath);
   const shown = label != null ? String(label) : displayPath(expanded);
@@ -880,6 +884,8 @@ function md(src) {
       if (local != null) return stash(local);
       const href = dest.trim().replace(/^<(.+)>$/, '$1');
       const http = /^https?:\/\//i.test(href);
+      const secret = SECRET_LINK_RE.exec(href);
+      if (secret && !chatEp().remote && !isGuestHere()) return stash(secretCard(secret[1]));
       if (image && http && PREVIEW_IMG_EXT_RE.test(href)) return stash(mediaPreview(href, label || 'Image', false));
       if (!http && (image || /^(?!mailto:|tel:)[^/?#]*:/i.test(href))) return stash(esc(label));
       return stash(`<a href="${mdAttr(href)}" target="_blank" rel="noopener">${esc(label || href)}</a>`);
@@ -967,7 +973,7 @@ function enterWithToken(token, role = 'owner') {
     ? { view: 'sessions', filter: 'all', workspace: LS.getItem('box_workspace') === 'personal' ? 'personal' : 'team' }
     : ((history.state && history.state.returnTo) || routeFromLocation());
   navTo(initialRoute, { replace: true });
-  loadConfig(); renderRoute(initialRoute);
+  loadConfig(); renderRoute(initialRoute); openLinkedSecret();
 }
 /* Google sign-in: the server runs the OAuth flow; Google opens in a separate window (a
    popup on desktop, Safari's overlay in an installed PWA), and this page polls once a
@@ -6559,6 +6565,72 @@ function openSheet(title, rows) {
   for (const r of rows) { const el = document.createElement('div'); el.className = 'sheetRow' + (r.sel ? ' sel' : ''); el.innerHTML = `<span class="ic">${r.ic || ''}</span><div><div>${esc(r.label)}</div>${r.desc ? `<div class="muted" style="font-size:12.5px">${esc(r.desc)}</div>` : ''}</div>`; el.onclick = () => { closeSheet(); r.fn(); }; inner.appendChild(el); }
   showSheet();
 }
+/* ---------- one-time password / key requests (bin/box-secret) ---------- */
+const secretRequests = new Map();
+function secretCardBody(id) {
+  const r = secretRequests.get(id) || { status: 'loading' };
+  const state = { loading: 'Loading…', saved: 'Saved', expired: 'Expired', missing: 'Unavailable' }[r.status];
+  return `<span class="secretIcon" aria-hidden="true">${ICONS.key}</span>` +
+    `<span class="secretText"><span class="secretLabel">${esc(r.label || 'Private value')}</span>${r.destination ? `<span class="secretDest">${esc(r.destination)}</span>` : ''}</span>` +
+    (state ? `<span class="secretState ${r.status}" role="status">${state}</span>` : `<button type="button" class="secretOpen" aria-label="Enter ${mdAttr(r.label)}">Enter</button>`);
+}
+function secretCard(id) {
+  if (!secretRequests.has(id)) { secretRequests.set(id, { status: 'loading' }); loadSecretRequest(id); }
+  return `<span class="secretCard" data-secret="${id}">${secretCardBody(id)}</span>`;
+}
+function setSecretRequest(id, r) {
+  secretRequests.set(id, r);
+  document.querySelectorAll(`.secretCard[data-secret="${id}"]`).forEach((el) => { el.innerHTML = secretCardBody(id); });
+}
+async function loadSecretRequest(id) {
+  try {
+    const r = await api(`/api/secret-requests/${id}`);
+    setSecretRequest(id, r.ok ? await r.json() : { status: 'missing' });
+  } catch { setSecretRequest(id, { status: 'missing' }); secretRequests.delete(id); }
+  return secretRequests.get(id);
+}
+async function openSecretRequest(id) {
+  const r = await loadSecretRequest(id);
+  if (!r || r.status !== 'waiting') return toast({ saved: 'Already saved', expired: 'This request expired' }[r?.status] || 'This request is unavailable');
+  if (document.activeElement?.id === 'input') document.activeElement.blur();
+  const inner = $('sheetInner');
+  inner.innerHTML = `<h3>${esc(r.label)}</h3><p class="sheetText secretTo">${esc(r.destination)}${r.replace ? '<br>Replaces the current value' : ''}</p><div class="secretForm">` +
+    r.fields.map((f, i) => `${r.fields.length > 1 ? `<label class="acctLbl" for="secret${i}">${esc(f.label)}</label>` : ''}<input id="secret${i}" aria-label="${mdAttr(f.label)}" class="acctInput secretInput" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">`).join('') +
+    `<label class="secretShow"><input type="checkbox"> Show</label><p class="err secretErr" role="alert"></p><button type="button" class="btn primary secretSave">Save</button></div>`;
+  const inputs = [...inner.querySelectorAll('.secretInput')], error = inner.querySelector('.secretErr'), save = inner.querySelector('.secretSave');
+  inner.querySelector('.secretShow input').onchange = (e) => inputs.forEach((el) => { el.type = e.target.checked ? 'text' : 'password'; });
+  const submit = async () => {
+    if (save.disabled) return;
+    const empty = inputs.find((el) => !el.value.trim());
+    if (empty) { error.textContent = `${r.fields[inputs.indexOf(empty)].label} is empty`; empty.focus(); return; }
+    save.disabled = true; save.textContent = 'Saving…'; error.textContent = '';
+    try {
+      const response = await api(`/api/secret-requests/${id}`, { method: 'POST', body: JSON.stringify({ values: inputs.map((el) => el.value) }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Not saved');
+      inputs.forEach((el) => { el.value = ''; });
+      setSecretRequest(id, data);
+      if (save.isConnected) closeSheet();
+      toast('Saved');
+    } catch (e) { error.textContent = e instanceof TypeError ? 'No connection. Try again.' : String(e.message || e); }
+    finally { save.disabled = false; save.textContent = 'Save'; }
+  };
+  save.onclick = submit;
+  inputs.forEach((el, i) => {
+    el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (inputs[i + 1]) inputs[i + 1].focus(); else submit(); } };
+    // A single-line field silently joins pasted lines, which would corrupt a key file.
+    el.onpaste = (e) => {
+      const lines = /\S[^\S\n]*\r?\n\s*\S/.test(e.clipboardData?.getData('text') || '');
+      if (lines) e.preventDefault();
+      error.textContent = lines ? 'That has more than one line. Copy only the value.' : '';
+    };
+  });
+  showSheet(); inputs[0].focus();
+}
+document.addEventListener('click', (e) => {
+  const card = e.target.closest?.('.secretOpen')?.closest('.secretCard');
+  if (card) openSecretRequest(card.dataset.secret);
+});
 let sheetDrag = null;
 let pendingSheetHistory = null;
 function setSheetDragOffset(y) {
@@ -6594,6 +6666,7 @@ function showSheet() {
 function closeSheet({ fromHistory = false } = {}) {
   resetSheetDrag();
   $('sheet').classList.add('hidden');
+  $('sheetInner').querySelectorAll('.secretInput').forEach((el) => { el.value = ''; });
   if (fromHistory || !(history.state && history.state._sheet)) return;
   // Give a click handler one microtask to navigate or open a replacement sheet. If
   // neither happens, actually pop this transient entry so Back never needs two taps.
@@ -7338,6 +7411,12 @@ if ('serviceWorker' in navigator) {
   }).catch(() => {});
 }
 const requestedRoute = routeFromLocation();
+// A /secret/ID link opened outside a chat (the Claude app, a text) lands here.
+let linkedSecret = SECRET_LINK_RE.exec(location.pathname)?.[1];
+function openLinkedSecret() {
+  if (linkedSecret && !isGuestHere()) openSecretRequest(linkedSecret);
+  linkedSecret = null;
+}
 if (TOKEN) {
   // Older guest builds never stored a workspace choice because they were Team-only.
   // Keep those existing users on Team after this upgrade; once they explicitly switch,
@@ -7351,6 +7430,7 @@ if (TOKEN) {
     }
   }).catch(() => {});
   renderRoute(initialRoute);
+  openLinkedSecret();
 }
 else {
   // Keep a copied deep-link intact while the token gate is on screen; after login

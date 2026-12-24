@@ -64,6 +64,7 @@ import { registerVoiceAssistant } from './voice-assistant.mjs';
 import { slackConfigured } from './slack-context.mjs';
 import { cleanPathToken, createLocalFileResolver, FILE_SEARCH_EXT_RE } from './local-file-resolver.mjs';
 import { createCloudMedia } from './cloud-media.mjs';
+import { createSecretRequests } from './secret-requests.mjs';
 import { sortFsEntries } from './fs-entry-sort.mjs';
 import { completedAllClearWatchdog } from './watchdog-all-clear.mjs';
 import { claudeOpeningPrompt, codexOpeningPrompt, createOpeningCache, matchAutoPrompt, parseAutoPromptRules } from './auto-prompt.mjs';
@@ -3169,6 +3170,20 @@ app.post('/api/team/secrets/import-host', requireOwner, (req, res) => {
   }
   console.log(`[team] host provider credentials imported by ${req.principal.kind}:${req.principal.id}: ${imported.join(',') || 'none'}`);
   res.json({ ok: true, imported, skipped, unavailable, secrets: team.listSecrets() });
+});
+// One-time password/key requests made with bin/box-secret. Owner only, write-only: a value
+// goes from this request body to its destination and nowhere else.
+const secretRequests = createSecretRequests({ stateDir: STATE_DIR, secretDir: join(HOME, '.config/box/secrets') });
+app.get('/api/secret-requests/:id', requireOwner, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const found = secretRequests.get(req.params.id);
+  if (!found) return res.status(404).json({ error: 'This request no longer exists' });
+  res.json(found);
+});
+app.post('/api/secret-requests/:id', requireOwner, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try { res.json(await secretRequests.save(req.params.id, req.body?.values)); }
+  catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Not saved' }); }
 });
 app.delete('/api/team/secrets/:key', requireOwner, (req, res) =>
   res.json({ ok: team.deleteSecret(req.params.key), secrets: team.listSecrets() }));
