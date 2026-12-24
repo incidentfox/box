@@ -194,6 +194,22 @@ The same Settings sheet includes **Prompts & hooks** for viewing/editing the bui
 dispatch/review/fork/status prompts and the known Box hook scripts. Prompt overrides live in
 `~/.cc-mobile/prompt-overrides.json`; hook edits are written to `~/.claude/hooks/`.
 
+## Giving an agent a password or key
+
+Never paste one into a chat: it stays in the transcript. An agent asks for it with
+`bin/box-secret`, and Box shows a card in the reply. What you enter goes straight to an AWS
+Secrets Manager secret or a private file (`~/.config/box/secrets/NAME`, mode 0600), not to the
+transcript, logs or any API response. Requests are single use, owner only, and expire after a day.
+
+```bash
+bin/box-secret request "Example API token" --file example-token     # prints the link to put in a reply
+bin/box-secret request "Example API token" --aws app/example --region us-west-2 --length 32
+bin/box-secret wait ID                                              # returns once it is saved
+```
+
+This keeps values out of chats and logs. It does not hide them from agents that run as your user
+and can already read those files or that AWS account.
+
 ## Restarting an existing installation
 
 For server code changes, identify the current Box server PID and confirm its command is
