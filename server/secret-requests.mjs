@@ -24,11 +24,24 @@ export class SecretRequestError extends Error {
 }
 const fail = (message, status) => { throw new SecretRequestError(message, status); };
 
+// The host's own AWS keys, when its secrets file has them: the server's ambient identity may
+// be a narrower machine role. They go to this one child process, never into process.env.
+function hostAwsKeys() {
+  const keys = {};
+  try {
+    for (const line of readFileSync(process.env.BOX_HOST_SECRETS_FILE || '/run/software-factory/secrets.env', 'utf8').split('\n')) {
+      const m = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)=(.*?)\s*$/.exec(line);
+      if (m) keys[m[1]] = m[2].replace(/^(["'])(.*)\1$/, '$2');
+    }
+  } catch {}
+  return keys.AWS_ACCESS_KEY_ID && keys.AWS_SECRET_ACCESS_KEY ? { AWS_SESSION_TOKEN: undefined, ...keys } : {};
+}
+
 // The value goes in on stdin, so it never shows in the process list. Only the AWS error
 // name comes back out: CLI errors can quote their input.
-function runAws(args, input = '', { HOME = homedir() } = {}) {
+function runAws(args, input = '') {
   return new Promise((resolve, reject) => {
-    const env = { ...process.env, PATH: `${process.env.PATH || ''}:${join(HOME, 'bin')}:${join(HOME, '.local/bin')}`, AWS_PAGER: '' };
+    const env = { ...process.env, ...hostAwsKeys(), PATH: `${process.env.PATH || ''}:${join(homedir(), 'bin')}:${join(homedir(), '.local/bin')}`, AWS_PAGER: '' };
     // Node's pipes are sockets, which cannot be opened as /dev/stdin; `cat |` gives aws a real pipe.
     const child = spawn('sh', ['-c', 'cat | aws "$@"', 'sh', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000 });
     let out = '', err = '';

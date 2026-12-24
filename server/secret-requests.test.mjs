@@ -7,12 +7,15 @@ import { createSecretRequests } from './secret-requests.mjs';
 const home = mkdtempSync(join(tmpdir(), 'box-secret-'));
 const stateDir = join(home, 'state'), secretDir = join(home, 'secrets'), bin = join(home, 'bin');
 const oldPath = process.env.PATH;
+process.env.BOX_HOST_SECRETS_FILE = join(home, 'host.env');
 try {
   // A stand-in for the AWS command: stores what it reads and records its arguments.
   mkdirSync(bin);
   writeFileSync(join(home, 'vault'), 'paste-here');
+  writeFileSync(join(home, 'host.env'), 'OTHER=1\nAWS_ACCESS_KEY_ID=host-id\nAWS_SECRET_ACCESS_KEY="host-key"\n');
   writeFileSync(join(bin, 'aws'), `#!/bin/sh
 echo "$@" >> ${home}/args
+[ "$AWS_ACCESS_KEY_ID/$AWS_SECRET_ACCESS_KEY" = "host-id/host-key" ] || exit 9
 case "$2" in
   get-secret-value) case "$*" in *missing*) echo "An error occurred (ResourceNotFoundException) when calling x: SECRET-ECHO" >&2; exit 254;; esac; cat ${home}/vault; echo;;
   put-secret-value) cat /dev/stdin > ${home}/vault; echo v2;;
@@ -36,6 +39,8 @@ esac
   await assert.rejects(store.save(r.id, [token]), /Already saved/);
   assert.ok(!readFileSync(join(home, 'args'), 'utf8').includes(token), 'value never reaches a command line');
   for (const f of readdirSync(join(stateDir, 'secret-requests'))) assert.ok(!readFileSync(join(stateDir, 'secret-requests', f), 'utf8').includes(token));
+
+  assert.notEqual(process.env.AWS_ACCESS_KEY_ID, 'host-id', 'host keys stay out of this process');
 
   // A destination that holds a real value is refused unless the request says so.
   await assert.rejects(store.create({ label: 'Again', to: aws }), /already has a value/);
