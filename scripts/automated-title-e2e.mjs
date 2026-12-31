@@ -77,6 +77,21 @@ try {
 
   const screenshot = join(tmpdir(), 'box-automated-title-e2e.png');
   if (!process.env.CI) await page.screenshot({ path: screenshot, fullPage: true });
+
+  // iOS can leave visualViewport at keyboard height after search loses focus.
+  await page.setViewportSize({ width: 368, height: 800 });
+  await page.click('#sessSearchBtn');
+  await page.waitForSelector('#sessSearchInput:focus');
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { configurable: true, value: 509 });
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  const sessionHeight = () => page.locator('#sessions').evaluate(el => el.clientHeight);
+  assert.equal(await sessionHeight(), 509, 'search fits above the keyboard');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#sessSearchInput', { state: 'hidden' });
+  await page.evaluate(() => visualViewport.dispatchEvent(new Event('scroll')));
+  assert.equal(await sessionHeight(), 800, 'list fills the screen after keyboard dismissal');
   console.log(JSON.stringify({ ok: true, screenshot, title: expectedTitle }));
 } finally {
   await browser?.close();

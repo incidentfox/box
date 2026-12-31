@@ -112,11 +112,22 @@ let pipeView = 'list';   // 'list' | 'detail' — for the Pipelines swipe-back t
 /* ---------- viewport / keyboard (keeps composer above keyboard) ---------- */
 const vv = window.visualViewport;
 function applyVV() {
-  const h = vv ? vv.height : window.innerHeight;
-  document.documentElement.style.setProperty('--app-h', h + 'px');
+  // iOS can retain the keyboard-sized visual viewport after dismissal.
+  // Let CSS track 100dvh unless an editor actually needs keyboard clearance.
+  const el = document.activeElement;
+  const style = document.documentElement.style;
+  const editing = el?.matches('input:read-write, textarea:read-write') || el?.isContentEditable;
+  if (vv && editing && !el.closest('.hidden')) {
+    style.setProperty('--app-h', vv.height + 'px');
+  } else {
+    style.removeProperty('--app-h');
+  }
   if (vv && vv.offsetTop) window.scrollTo(0, 0);
 }
 if (vv) { vv.addEventListener('resize', applyVV); vv.addEventListener('scroll', applyVV); }
+document.addEventListener('focusin', applyVV);
+document.addEventListener('focusout', () => document.documentElement.style.removeProperty('--app-h'));
+window.addEventListener('pageshow', applyVV);
 applyVV();
 
 /* ---------- native feel: kill whole-app pinch-zoom ----------
@@ -134,6 +145,7 @@ const isDesktopShell = () => !!(desktopMq && desktopMq.matches);
 function show(id) {
   document.body.dataset.view = id;
   TOP_SCREENS.forEach((s) => $(s).classList.toggle('hidden', s !== id));
+  applyVV();
 }
 
 /* ---------- history-synced navigation (browser Back / Forward) ---------- */
@@ -1908,6 +1920,7 @@ function sessSearchToggle() {
   else sessSearchClose();
 }
 function sessSearchClose() {
+  $('sessSearchInput').blur();
   $('sessSearch').classList.add('hidden');
   $('sessSearchInput').value = '';
   if (sessQuery) setSessQuery('');
