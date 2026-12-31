@@ -24,7 +24,7 @@ export function encryptReply(keys, details) {
   const key = hkdfSync('sha256', ikm, salt, 'Content-Encoding: aes128gcm\0', 16);
   const nonce = hkdfSync('sha256', ikm, salt, 'Content-Encoding: nonce\0', 12);
   const cipher = createCipheriv('aes-128-gcm', key, nonce);
-  const record = Buffer.alloc(256);
+  const record = Buffer.alloc(details.body ? 3072 : 256);
   const message = Buffer.from(JSON.stringify(details));
   if (message.length >= record.length) throw Error('Push details exceed record');
   message.copy(record);

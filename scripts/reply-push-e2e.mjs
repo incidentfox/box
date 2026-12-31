@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const origin = 'http://127.0.0.1:12345';
 const keys = { auth: 'synthetic-secret', p256dh: 'synthetic-key' };
 const browser = await webkit.launch();
-async function exercise({ mobile = false, standalone = false, denied = false, returning = false }) {
+async function exercise({ mobile = false, standalone = false, denied = false, previews = false, returning = false }) {
   const context = await browser.newContext({
     serviceWorkers: 'block',
     viewport: mobile ? { width: 375, height: 700 } : { width: 1280, height: 800 },
@@ -32,7 +32,7 @@ async function exercise({ mobile = false, standalone = false, denied = false, re
           ...(body.action === 'disable' ? {} : { keys }) });
         if (body.action !== 'refresh') enabled = body.action === 'enable';
       }
-      return route.fulfill({ json: { enabled, publicKey: Buffer.alloc(65, 5).toString('base64url') } });
+      return route.fulfill({ json: { enabled, previews: enabled && previews, publicKey: Buffer.alloc(65, 5).toString('base64url') } });
     }
     if (pathname === '/api/sessions') return route.fulfill({ json: {
       sessions: [], counts: { all: 0 }, defaultCwd: '/tmp', defaultAgent: 'codex',
@@ -117,6 +117,7 @@ async function exercise({ mobile = false, standalone = false, denied = false, re
     assert.ok((await toggle.boundingBox()).height >= 44);
     await toggle.click();
     await expect(status).toHaveText('On for this device.');
+    await expect(page.locator('#replyHint')).toContainText(previews ? 'lock screen' : 'stay hidden');
     await toggle.click();
     await expect(status).toHaveText('Off for this device.');
     assert.deepEqual(actions, ['status', 'enable', 'disable']);
@@ -126,6 +127,7 @@ async function exercise({ mobile = false, standalone = false, denied = false, re
   if (standalone && !denied) {
     await toggle.click();
     await expect(status).toHaveText('On for this device.');
+    await expect(page.locator('#replyHint')).toContainText(previews ? 'lock screen' : 'stay hidden');
     await page.locator('#deviceDone').click();
     await page.evaluate(() => logout());
     await expect.poll(() => actions.length).toBe(5);
@@ -141,6 +143,8 @@ async function exercise({ mobile = false, standalone = false, denied = false, re
 try {
   await exercise({ mobile: true, standalone: true, returning: true });
   await exercise({});
+  await exercise({ previews: true });
+  await exercise({ mobile: true, standalone: true, previews: true });
   await exercise({ mobile: true });
   await exercise({ mobile: true, standalone: true });
   await exercise({ mobile: true, standalone: true, denied: true });
