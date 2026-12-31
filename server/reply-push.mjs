@@ -97,9 +97,12 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
       if (inFlight.has(endpoint)) return;
       inFlight.add(endpoint);
       try {
+        const headers = { Authorization: authorization(state, endpoint, contact), TTL: '120' };
+        // Apple rejects our optional collapse topic with BadWebPushTopic.
+        if (new URL(endpoint).hostname !== 'web.push.apple.com') headers.Topic = 'box-reply';
         const response = await send(endpoint, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-          headers: { Authorization: authorization(state, endpoint, contact), TTL: '120', Topic: 'box-reply' },
+          headers,
         });
         // Compare by identity so an old response cannot remove a re-enabled device.
         if ([404, 410].includes(response.status)) save({ ...state, devices: state.devices.filter(d => d !== device) });

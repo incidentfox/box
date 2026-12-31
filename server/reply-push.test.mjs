@@ -82,6 +82,16 @@ test('signed empty push survives restart, duplicate enable is idempotent, disabl
   assert.equal(f.sent.length, 1);
 });
 
+test('omit the optional topic for Apple and keep collapsing queued FCM alerts', async t => {
+  const f = fixture(t);
+  f.request('enable', endpoint);
+  f.request('enable', second);
+  await f.push.notify();
+  const headers = new Map(f.sent.map(([url, options]) => [url, new Headers(options.headers)]));
+  assert.equal(headers.get(endpoint).has('topic'), false);
+  assert.equal(headers.get(second).get('topic'), 'box-reply');
+});
+
 test('expired Google sessions and rotated owner credentials stop receiving alerts', async t => {
   let valid = true;
   const f = fixture(t, { validGoogleSession: hash => valid && hash === createHash('sha256').update('gs_mock').digest('hex') });
