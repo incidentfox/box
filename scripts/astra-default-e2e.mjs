@@ -103,7 +103,7 @@ try {
   await page.locator('.sheetRow').filter({ hasText: 'GPT-6 Sol' }).first().click();
   await page.locator('#agentLabel').filter({ hasText: 'GPT-6 Sol · medium' }).waitFor();
   await page.keyboard.press('Escape');
-  await page.screenshot({ path: ARTIFACT.replace(/\.png$/, '-retained-choice.png'), fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT.replace(/\.png$/, '-retained-choice.png'), fullPage: true });
   await page.locator('#input').fill('/new');
   await page.locator('#sendBtn').click();
   await page.locator('#agentLabel').filter({ hasText: 'GPT-6.3 Astra · medium' }).waitFor();
@@ -114,7 +114,7 @@ try {
   }
 
   mkdirSync(dirname(ARTIFACT), { recursive: true });
-  await page.screenshot({ path: ARTIFACT, fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT, fullPage: true });
   console.log(JSON.stringify({
     ok: true,
     model: modelLabel,

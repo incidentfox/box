@@ -161,9 +161,9 @@ try {
   assert.equal(record.messages.filter(row => row.role === 'assistant').length, 2);
   assert.ok(record.messages.some(row => row.parts?.some(part => part.t === 'tool' && part.result === 'Synthetic check passed')));
   mkdirSync(dirname(ARTIFACT), { recursive: true });
-  await page.screenshot({ path: ARTIFACT, fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: ARTIFACT.replace('desktop', 'mobile'), fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT.replace('desktop', 'mobile'), fullPage: true });
   await send('wait for stop');
   await page.locator('#stopBtn').waitFor();
   await messages.getByText('synthetic waiting tool', { exact: false }).first().waitFor({ state: 'attached' }); // tool steps are collapsed by default

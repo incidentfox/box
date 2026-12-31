@@ -1012,6 +1012,7 @@ function pollGoogle(flowId) {
   }, 1000);
 }
 function logout() {
+  if (TOKEN && !isGuestHere()) forgetReplyDevice(TOKEN).catch(() => {});
   if (TOKEN.startsWith('gs_')) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` } }).catch(() => {});
   LS.removeItem('cc_token'); TOKEN = ''; if (ws) ws.close(); navTo({ view: 'login' }, { replace: true }); show('login'); }
 
@@ -1660,9 +1661,137 @@ function openDefaultCodexSandboxSheet() {
     }).catch((e) => toast(String(e.message || e))),
   })));
 }
+let boxInstallPrompt;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  boxInstallPrompt = event;
+  renderBoxInstall();
+});
+window.addEventListener('appinstalled', () => {
+  boxInstallPrompt = null;
+  renderBoxInstall(true);
+});
+
+const iosBrowser = () => !isStandalonePWA() && (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+function renderBoxInstall(installed = isStandalonePWA()) {
+  const hint = $('boxInstallHint'), install = $('boxInstall');
+  if (!hint) return;
+  install.hidden = installed || !boxInstallPrompt;
+  hint.textContent = installed ? 'Box is installed on this device.'
+    : !install.hidden ? 'Open Box directly from your Home Screen.'
+    : iosBrowser() ? 'In Safari, tap Share, then Add to Home Screen. Open Box from the new icon.'
+    : 'In the browser menu, choose Install Box or Add to Home Screen if available.';
+  install.onclick = async () => {
+    const prompt = boxInstallPrompt;
+    boxInstallPrompt = null;
+    install.hidden = true;
+    try {
+      await prompt.prompt();
+      if ((await prompt.userChoice).outcome === 'accepted') return renderBoxInstall(true);
+    } catch {}
+    renderBoxInstall();
+  };
+}
+
+async function replyDevice(action, sub, token) {
+  const response = await fetch('/api/reply-push', {
+    method: 'POST', keepalive: action === 'disable', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, endpoint: sub?.endpoint }),
+  });
+  if (!response.ok) throw new Error('Could not update notifications');
+  return response.json();
+}
+
+async function forgetReplyDevice(token) {
+  const registration = await navigator.serviceWorker?.getRegistration();
+  const sub = await registration?.pushManager?.getSubscription();
+  if (sub) await Promise.all([replyDevice('disable', sub, token), sub.unsubscribe()]);
+}
+
+async function openDeviceSettings() {
+  if (!TOKEN || isGuestHere()) return;
+  const token = TOKEN;
+  $('sheetInner').innerHTML = `<h3>Install &amp; notifications</h3>
+    <div class="deviceSettings">
+      <section><h4>Home Screen</h4><p id="boxInstallHint" role="status"></p>
+        <button id="boxInstall" hidden>Install Box</button></section>
+      <section><h4>Personal replies</h4>
+        <p>Get an alert when a personal chat finishes. The alert says “A reply is ready” and hides the chat title and message.</p>
+        <p id="replyStatus" role="status">Checking this device…</p>
+        <button id="replyToggle" hidden></button></section>
+      <button id="deviceDone">Done</button>
+    </div>`;
+  showSheet();
+  renderBoxInstall();
+  $('deviceDone').onclick = () => closeSheet();
+  const status = $('replyStatus'), toggle = $('replyToggle');
+  if (iosBrowser()) {
+    status.textContent = 'Open Box from your Home Screen to turn on notifications.';
+    return;
+  }
+  if (!navigator.serviceWorker || !window.PushManager || !window.Notification || !window.isSecureContext) {
+    status.textContent = 'Notifications need a supported browser and a secure connection.';
+    return;
+  }
+  const blocked = 'Allow notifications for Box in your device or browser settings, then reopen this screen.';
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const manager = registration.pushManager;
+    let sub = await manager.getSubscription();
+    let { publicKey, enabled } = await replyDevice('status', sub, token);
+    const bytes = atob(publicKey.replace(/-/g, '+').replace(/_/g, '/'));
+    const applicationServerKey = Uint8Array.from(bytes, c => c.charCodeAt(0));
+    function render() {
+      const denied = Notification.permission === 'denied';
+      status.textContent = denied ? blocked : enabled ? 'On for this device.' : 'Off for this device.';
+      toggle.textContent = enabled ? 'Turn off notifications' : 'Turn on notifications';
+      toggle.hidden = denied && !enabled;
+      toggle.disabled = false;
+    }
+    render();
+    toggle.onclick = async () => {
+      if (token !== TOKEN) return;
+      toggle.disabled = true;
+      status.textContent = 'Updating…';
+      try {
+        if (enabled) {
+          await replyDevice('disable', sub, token);
+          enabled = false;
+          await sub.unsubscribe();
+          sub = null;
+        } else {
+          // Subscribe directly in the tap handler so Safari sees a user gesture.
+          const oldKey = sub?.options?.applicationServerKey;
+          if (oldKey && String(new Uint8Array(oldKey)) !== String(applicationServerKey)) {
+            await sub.unsubscribe();
+            sub = null;
+            render();
+            status.textContent = 'Box changed its notification key. Tap again to reconnect.';
+            return;
+          }
+          sub ||= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
+          if (token !== TOKEN) return void await sub.unsubscribe();
+          ({ enabled } = await replyDevice('enable', sub, token));
+          if (token !== TOKEN) return void await forgetReplyDevice(token);
+        }
+        render();
+      } catch {
+        render();
+        if (Notification.permission !== 'denied') status.textContent = 'Couldn’t update notifications. Check your connection or try a different browser.';
+      }
+    };
+  } catch {
+    status.textContent = 'Couldn’t check notifications. Reload Box and try again.';
+  }
+}
+
 function openAppSettings() {
   const s = (CFG && CFG.appSettings) || {};
   openSheet('Settings', [
+    ...(isGuestHere() ? [] : [{ button: true, ic: ICONS.chat, label: 'Install & notifications', desc: 'Home Screen and personal replies', fn: openDeviceSettings }]),
     { ic: '⌂', label: 'Default workspace', desc: shortCwd(s.defaultCwd || defaultCwd), fn: openDefaultWorkspaceSheet },
     { ic: agentIcon(configuredDefaultAgent()), label: 'Default agent', desc: agentLabel(configuredDefaultAgent()), fn: openDefaultAgentSheet },
     { ic: '◆', label: 'Codex permissions', desc: sandboxLabel(s.codexSandbox || DEFAULT_SETTINGS.codex.sandbox || 'off'), fn: openDefaultCodexSandboxSheet },
@@ -6562,7 +6691,7 @@ function openSheet(title, rows) {
   const active = document.activeElement;
   if (active && active.id === 'input') active.blur();
   const inner = $('sheetInner'); inner.innerHTML = title ? `<h3>${esc(title)}</h3>` : '';
-  for (const r of rows) { const el = document.createElement('div'); el.className = 'sheetRow' + (r.sel ? ' sel' : ''); el.innerHTML = `<span class="ic">${r.ic || ''}</span><div><div>${esc(r.label)}</div>${r.desc ? `<div class="muted" style="font-size:12.5px">${esc(r.desc)}</div>` : ''}</div>`; el.onclick = () => { closeSheet(); r.fn(); }; inner.appendChild(el); }
+  for (const r of rows) { const el = document.createElement(r.button ? 'button' : 'div'); el.className = 'sheetRow' + (r.sel ? ' sel' : ''); el.innerHTML = `<span class="ic">${r.ic || ''}</span><div><div>${esc(r.label)}</div>${r.desc ? `<div class="muted" style="font-size:12.5px">${esc(r.desc)}</div>` : ''}</div>`; el.onclick = () => { closeSheet(); r.fn(); }; inner.appendChild(el); }
   showSheet();
 }
 /* ---------- one-time password / key requests (bin/box-secret) ---------- */

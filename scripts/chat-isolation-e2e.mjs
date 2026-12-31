@@ -66,7 +66,7 @@ try {
     await page.locator('#chat').getByText(prompts[i], { exact: true }).waitFor();
     assert.equal((await page.locator('#chat').innerText()).includes(prompts[1 - i]), false);
   }
-  await page.screenshot({ path: '/tmp/box-chat-isolation.png', fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: '/tmp/box-chat-isolation.png', fullPage: true });
 
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
   await new Promise((r, reject) => { socket.once('open', r); socket.once('error', reject); });
@@ -122,7 +122,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.sent.map((m) => [m.type, m.agent, !!m.interrupt, m.text])),
       [['enqueue', agent, false, 'Please include the mobile screenshot.']]);
     assert(await page.locator('#inputWrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
-    await page.screenshot({ path: '/tmp/box-followup-' + agent + '.png' });
+    if (!process.env.CI) await page.screenshot({ path: '/tmp/box-followup-' + agent + '.png' });
     await page.evaluate(() => { waitingState = { answerable: true }; refreshButton(); });
     assert(await stop.isVisible());
     assert.equal(await send.getAttribute('aria-label'), 'Send');

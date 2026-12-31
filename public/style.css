@@ -1701,3 +1701,14 @@ body.tvFullOpen { overflow: hidden; }
 html[data-theme="dark"] .secretErr { color: #ff8f80; }
 .btn.primary.secretSave { max-width: none; min-height: 46px; }
 @media (min-width: 900px) { .secretTo { text-align: left; } }
+
+button.sheetRow { text-align: left; width: 100%; }
+.deviceSettings { max-width: 32rem; margin: 0 auto; padding: 0 22px; }
+.deviceSettings section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.deviceSettings h4 { margin: 0; font-size: 16px; }
+.deviceSettings p { color: var(--muted); font-size: 14px; line-height: 1.45; margin: 5px 0 0; }
+.deviceSettings button { min-height: 44px; width: 100%; padding: 10px; border-radius: 11px; margin-top: 10px; background: var(--card); border: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+.deviceSettings #deviceDone { background: transparent; border: none; color: var(--accent); }
+.deviceSettings button:disabled { opacity: .6; cursor: wait; }
+.deviceSettings button:focus-visible, button.sheetRow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.deviceSettings button:enabled:is(:hover, :active), button.sheetRow:is(:hover, :active) { background: var(--subtle); }

@@ -76,7 +76,7 @@ try {
   await page.getByText(expectedTitle, { exact: true }).waitFor();
 
   const screenshot = join(tmpdir(), 'box-automated-title-e2e.png');
-  await page.screenshot({ path: screenshot, fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: screenshot, fullPage: true });
   console.log(JSON.stringify({ ok: true, screenshot, title: expectedTitle }));
 } finally {
   await browser?.close();

@@ -73,7 +73,7 @@ try {
   assert.equal(await page.getByText('Synthetic all-clear watchdog', { exact: true }).count(), 0);
   await page.locator('#tabs .tab').filter({ hasText: 'Archived' }).click();
   await page.getByText('Synthetic all-clear watchdog', { exact: true }).waitFor();
-  await page.screenshot({ path: '/tmp/box-watchdog-all-clear.png', fullPage: false });
+  if (!process.env.CI) await page.screenshot({ path: '/tmp/box-watchdog-all-clear.png', fullPage: false });
   await api(`/api/sessions/${clearId}/archive`, { archived: false });
   assert.equal((await api('/api/sessions')).sessions.some(s => s.id === clearId), true, 'manual restore stays visible');
   console.log(JSON.stringify({ ok: true, screenshot: '/tmp/box-watchdog-all-clear.png', allClearArchived: true, actionableVisible: true, manualRestorePreserved: true }));

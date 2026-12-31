@@ -2,6 +2,7 @@
 // Native-style chat UI backed by `claude` headless stream-json (per-turn resume),
 // so every box session is listable/resumable, with bash mode, @files, /skills,
 // bilingual voice, and image attach. Token-gated; sits behind a Cloudflare tunnel.
+import { createReplyPush, shouldNotifyReply } from './reply-push.mjs';
 import express from 'express';
 import { WebSocketServer, WebSocket as WSClient } from 'ws';
 import { createServer } from 'node:http';
@@ -2958,6 +2959,13 @@ const requireOwner = (req, res, next) => {
   req.principal = p;
   return next();
 };
+
+const replyPush = createReplyPush({
+  file: join(STATE_DIR, 'reply-push.json'), ownerToken: AUTH_TOKEN,
+  validGoogleSession: googleAuth.resolveSessionHash,
+  contact: cfg('BOX_PUSH_CONTACT') || undefined,
+});
+app.post('/api/reply-push', requireOwner, replyPush.manage);
 
 // Cross-origin support for teammates whose own Box runs on a different host: the Team
 // tab talks to THIS server directly. A wildcard origin is safe here because auth is a
@@ -6130,6 +6138,10 @@ async function runWorker(s) {
     }
     const allText = s.curParts.filter((part) => part && part.t === 'text').map((part) => part.text).join('').trim() || String(s.curText || '').trim();
     const completedText = msg.voiceOnly && s.voiceFinalText.trim() ? s.voiceFinalText.trim() : allText;
+    if (shouldNotifyReply(s, msg, completedText, !sessionUsesTeamSandbox(s) && !sessionInTeamWorkspaceOf(s) && !team.isShared(s.sessionId))) {
+      // Push delivery must never delay the next turn or affect queue recovery.
+      replyPush.notify().catch(() => {});
+    }
     if (typeof msg.onComplete === 'function') {
       try { msg.onComplete({ text: completedText, sessionId: s.sessionId || '', agent: s.agent || msg.agent || 'claude', error: s.lastTurnError || '', canceled: !!s.canceled }); } catch {}
     }
