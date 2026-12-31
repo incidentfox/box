@@ -18,9 +18,10 @@
   --toast-ink: #fbf9f6;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  --app-h: 100dvh;
+  --app-h: 100vh;
   color-scheme: light;
 }
+@supports (height: 100dvh) { :root { --app-h: 100dvh; } }
 html[data-theme="dark"] {
   --bg: #101214;
   --card: #191c20;
