@@ -96,7 +96,7 @@ try {
   await page.locator('.sheetRow').filter({ hasText: 'Ultra' }).click();
   await page.locator('#agentLabel').filter({ hasText: 'GPT-6.2 Astra · ultra' }).waitFor();
   await page.locator('#sheetInner h3').filter({ hasText: 'Codex model' }).waitFor();
-  await page.screenshot({ path: join(tmpdir(), 'box-dynamic-models.png'), fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: join(tmpdir(), 'box-dynamic-models.png'), fullPage: true });
   await page.keyboard.press('Escape');
   await page.locator('#agentChip').click();
   await page.locator('.sheetRow').filter({ hasText: 'Claude' }).first().click();
@@ -108,7 +108,7 @@ try {
   if (await page.locator('.sheetRow').filter({ hasText: 'Claude Opus 5.5' }).count()) throw Error('Retired default leaked into Claude menu');
   await page.locator('.sheetRow').filter({ hasText: 'Claude Fable 5.2' }).waitFor();
   if (await page.locator('.sheetRow').filter({ hasText: 'Fable 5.1' }).count()) throw Error('Older Fable leaked into Claude menu');
-  await page.screenshot({ path: join(tmpdir(), 'box-claude-models.png'), fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: join(tmpdir(), 'box-claude-models.png'), fullPage: true });
   await page.locator('.sheetRow').filter({ hasText: 'Test model without effort' }).click();
   if (await page.locator('.sheetRow').filter({ hasText: /^Max$/ }).count()) throw Error('Unsupported Claude effort remained visible');
   const cfg = await page.evaluate(() => cur.settings.claude);
@@ -117,7 +117,7 @@ try {
   if (catalog.codex.models.length !== 4 || catalog.codex.allModels.length !== 6) throw Error('Wrong visible/retained catalog');
   if ((await fetch(baseUrl + '/api/models')).status !== 401) throw Error('Catalog must require auth');
   mkdirSync(dirname(ARTIFACT), { recursive: true });
-  await page.screenshot({ path: ARTIFACT, fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT, fullPage: true });
   console.log(JSON.stringify({
     ok: true,
     screenshot: ARTIFACT,

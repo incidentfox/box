@@ -88,7 +88,7 @@ try {
   await page.locator('.waitDialog').filter({hasText:'Also scan shell history'}).waitFor();
   const card = await page.locator('.waitingCard').boundingBox();
   if (!card || card.x < 0 || card.x + card.width > 390) throw new Error('Panel exceeds phone viewport');
-  await page.screenshot({ path: '/tmp/box-visible-dialog-mobile.png', fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: '/tmp/box-visible-dialog-mobile.png', fullPage: true });
   await page.getByRole('button', {name: 'Change →', exact:true}).click();
   const sent = await page.evaluate(() => window.dialogSent);
   if (sent.at(-1)?.sel?.key !== 'right') throw new Error('Wrong navigation payload');
@@ -152,7 +152,7 @@ try {
     if(overflow) throw new Error('Settings overflow viewport at ' + width);
   }
   await page.setViewportSize({width:390,height:844});
-  await page.screenshot({path:'/tmp/box-tappable-settings-mobile.png',fullPage:true});
+  if (!process.env.CI) await page.screenshot({path:'/tmp/box-tappable-settings-mobile.png',fullPage:true});
   await page.setViewportSize({width:1280,height:900});
   await shell.focus(); await page.keyboard.press('Space');
   if(await page.evaluate(() => window.dialogSent.at(-1).sel.dialog.row) !== 'shellHistory') throw new Error('Keyboard switch failed');

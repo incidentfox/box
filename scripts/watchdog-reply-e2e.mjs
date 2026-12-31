@@ -54,7 +54,7 @@ try {
  const commands=execFileSync('ps',['-ww','-p',String(fixturePid),'-o','args='],{encoding:'utf8'});
  assert.match(commands,/^claude /);
  assert.doesNotMatch(commands,/--remote-control/);
- await page.screenshot({path:join(home,'watchdog-reply.png')});
+ if (!process.env.CI) await page.screenshot({path:join(home,'watchdog-reply.png')});
  // Exiting after input submission must immediately end the phone spinner.
  await page.locator('#input').fill('exit fixture'); await page.locator('#sendBtn').click();
  await page.getByText(/Claude disconnected before the reply completed/).waitFor({timeout:10000});

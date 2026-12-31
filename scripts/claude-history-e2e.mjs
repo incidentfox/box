@@ -71,7 +71,7 @@ try {
   await page.locator('#chat').getByText('SYNTHETIC_HISTORY_MESSAGE_000', { exact: true }).waitFor({ timeout: 10_000 });
   await page.locator('#chat').getByText('— beginning of conversation —', { exact: true }).waitFor();
   await page.locator('#messages').evaluate((el) => { el.scrollTop = 0; });
-  await page.screenshot({ path: '/tmp/box-claude-history-pagination.png', fullPage: false });
+  if (!process.env.CI) await page.screenshot({ path: '/tmp/box-claude-history-pagination.png', fullPage: false });
   console.log(JSON.stringify({ ok: true, screenshot: '/tmp/box-claude-history-pagination.png' }));
 } finally {
   await browser?.close().catch(() => {});

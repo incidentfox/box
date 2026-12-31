@@ -107,11 +107,11 @@ try {
     if (await message.count() !== 1) throw new Error(`Duplicate message: ${text}`);
   }
   if ((await page.locator('#chat').innerText()).includes('PRIVATE_CONTEXT_MUST_NOT_RENDER')) throw new Error('Private context rendered');
-  await page.screenshot({ path: ARTIFACT, fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: 'networkidle' });
   await page.locator('#chat').getByText('I am checking the saved transcript.', { exact: true }).waitFor();
-  await page.screenshot({ path: ARTIFACT.replace('.png', '-mobile.png'), fullPage: true });
+  if (!process.env.CI) await page.screenshot({ path: ARTIFACT.replace('.png', '-mobile.png'), fullPage: true });
   console.log(JSON.stringify({ ok: true, screenshot: ARTIFACT, mobile: ARTIFACT.replace('.png', '-mobile.png') }));
 
 } finally {
