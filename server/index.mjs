@@ -2,7 +2,7 @@
 // Native-style chat UI backed by `claude` headless stream-json (per-turn resume),
 // so every box session is listable/resumable, with bash mode, @files, /skills,
 // bilingual voice, and image attach. Token-gated; sits behind a Cloudflare tunnel.
-import { createReplyPush, shouldNotifyReply } from './reply-push.mjs';
+import { createReplyPush, replyDetails, shouldNotifyReply } from './reply-push.mjs';
 import express from 'express';
 import { WebSocketServer, WebSocket as WSClient } from 'ws';
 import { createServer } from 'node:http';
@@ -6113,6 +6113,7 @@ async function runWorker(s) {
     persist(s);
     bcast(s, { type: 'queue', queue: queueView(s) });  // emptied — chips clear
     if (typeof msg.onStart === 'function') { try { msg.onStart({ sessionId: s.sessionId || '', agent: s.agent || msg.agent || 'claude' }); } catch {} }
+    const replyStartedAt = Date.now();
     try {
       await runTurn(s, msg);
     } finally {
@@ -6140,7 +6141,7 @@ async function runWorker(s) {
     const completedText = msg.voiceOnly && s.voiceFinalText.trim() ? s.voiceFinalText.trim() : allText;
     if (shouldNotifyReply(s, msg, completedText, !sessionUsesTeamSandbox(s) && !sessionInTeamWorkspaceOf(s) && !team.isShared(s.sessionId))) {
       // Push delivery must never delay the next turn or affect queue recovery.
-      replyPush.notify().catch(() => {});
+      replyPush.notify(replyDetails(s.sessionId, s.agent, Date.now() - replyStartedAt, completedText)).catch(() => {});
     }
     if (typeof msg.onComplete === 'function') {
       try { msg.onComplete({ text: completedText, sessionId: s.sessionId || '', agent: s.agent || msg.agent || 'claude', error: s.lastTurnError || '', canceled: !!s.canceled }); } catch {}

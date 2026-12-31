@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { encryptReply, validKeys } from './web-push.mjs';
 
 const endpoints = new Map([
   ['web.push.apple.com', '/'],
@@ -39,8 +40,8 @@ function authorization(state, endpoint, contact) {
   return 'vapid t=' + token + '.' + signature.toString('base64url') + ', k=' + state.publicKey;
 }
 
-// Owner preferences are local to this Box. Never store the bearer or send chat
-// identifiers/content to a push service. A zero-byte push wakes the worker.
+// Owner preferences are local to this Box. Never store the bearer. Only send
+// encrypted metadata, or an empty push for legacy subscriptions.
 export function createReplyPush({ file, ownerToken, validGoogleSession, send = fetch,
   contact = 'https://github.com/incidentfox/box' }) {
   const owner = digest(ownerToken);
@@ -71,44 +72,65 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
     if (!bearer?.startsWith('Bearer ') || !bearer.slice(7)) return res.sendStatus(401);
     const session = digest(bearer.slice(7));
     if (session !== owner && !validGoogleSession(session)) return res.sendStatus(403);
-    if (!['status', 'enable', 'disable'].includes(action) ||
+    if (!['status', 'enable', 'disable', 'refresh'].includes(action) ||
         ((action !== 'status' || endpoint != null) && !pushDestination(endpoint))) return res.sendStatus(400);
     try {
-      load(true);
-      if (action !== 'status') {
+      let keys;
+      if (action === 'refresh' || (action === 'enable' && req.body.keys != null)) {
+        if (!validKeys(req.body.keys)) return res.sendStatus(400);
+        const { p256dh, auth } = req.body.keys;
+        keys = { p256dh, auth };
+      }
+      load(action !== 'refresh');
+      if (action === 'refresh') {
+        // A stale tab or delayed refresh must never opt a device back in.
+        const device = state?.devices.find(d => d.endpoint === endpoint && d.session === session);
+        if (!device) return res.json({ enabled: false });
+        if (device.keys?.p256dh !== keys.p256dh || device.keys?.auth !== keys.auth) {
+          save({ ...state, devices: state.devices.map(d => d === device ? { ...d, keys } : d) });
+        }
+      } else if (action !== 'status') {
         const devices = state.devices.filter(d => live(d) && d.endpoint !== endpoint);
         if (action === 'enable') {
           if (devices.length >= 32) return res.sendStatus(409);
-          devices.push({ endpoint, session });
+          devices.push({ endpoint, session, keys });
         }
         save({ ...state, devices });
       }
       return res.json({ publicKey: state.publicKey, enabled: state.devices.some(d => d.endpoint === endpoint && d.session === session) });
     } catch { return res.sendStatus(503); }
   }
-  async function notify() {
+  async function notify(details) {
     load(false);
     if (!state?.devices.length) return;
     const devices = state.devices.filter(live);
     if (devices.length !== state.devices.length) save({ ...state, devices });
     await Promise.allSettled(devices.map(async device => {
       const { endpoint } = device;
-      // A burst of simultaneous replies needs just one generic alert per device.
-      if (inFlight.has(endpoint)) return;
-      inFlight.add(endpoint);
+      const rich = device.keys && details;
+      const key = rich ? JSON.stringify([endpoint, details.id]) : endpoint;
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
       try {
         const headers = { Authorization: authorization(state, endpoint, contact), TTL: '120' };
-        // Apple rejects our optional collapse topic with BadWebPushTopic.
-        if (new URL(endpoint).hostname !== 'web.push.apple.com') headers.Topic = 'box-reply';
+        let body;
+        if (rich) {
+          body = encryptReply(device.keys, details);
+          headers['Content-Encoding'] = 'aes128gcm';
+          headers['Content-Type'] = 'application/octet-stream';
+        } else if (new URL(endpoint).hostname !== 'web.push.apple.com') {
+          // Apple rejects our optional collapse topic with BadWebPushTopic.
+          headers.Topic = 'box-reply';
+        }
         const response = await send(endpoint, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-          headers,
+          headers, body,
         });
         // Compare by identity so an old response cannot remove a re-enabled device.
         if ([404, 410].includes(response.status)) save({ ...state, devices: state.devices.filter(d => d !== device) });
         await response.body?.cancel();
       } finally {
-        inFlight.delete(endpoint);
+        inFlight.delete(key);
       }
     }));
   }
@@ -118,4 +140,23 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
 export function shouldNotifyReply(s, msg, text, personal) {
   return !!(personal && s.sessionId && text && !s.lastTurnError && !s.canceled && !s.usageBlocked &&
     !s.queue.length && !msg.voiceOnly && msg.mode !== 'bash' && !msg.taskFinisherContinuation);
+}
+
+// Never pass a title, reply excerpt, file name, tool input, or URL to the worker.
+export function replyDetails(id, agent, ms, text) {
+  if (typeof id !== 'string' || !/^[\w-]{6,96}$/.test(id)) return null;
+  text = text.slice(-64000);
+  const files = new Set();
+  const report = /(?:^|[\s(])(?:sandbox:)?\/mnt\/data\/reports\/\d{8}-[\w-]+\.html(?=$|[\s).,])/.test(text);
+  let pull = false;
+  for (const [, url] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (/^(?:sandbox:)?\/mnt\/data\/reports\/\d{8}-[\w-]+\.html$/.test(url)) continue;
+    else if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.test(url)) pull = true;
+    else if (/^(?:sandbox:)?\/mnt\/data\//.test(url)) files.add(url);
+  }
+  return {
+    id, agent: ['claude', 'codex', 'gemini', 'agy', 'deepseek', 'mac', 'experiential'].includes(agent) ? agent : 'box',
+    seconds: Math.max(1, Math.round(ms / 1000)), report, pull, files: files.size,
+    question: /\?\s*$/.test(text), words: text.match(/\S+/g)?.length || 0,
+  };
 }

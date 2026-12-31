@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 const origin = 'http://127.0.0.1:12345';
+const keys = { auth: 'synthetic-secret', p256dh: 'synthetic-key' };
 const browser = await webkit.launch();
-async function exercise({ mobile = false, standalone = false, denied = false }) {
+async function exercise({ mobile = false, standalone = false, denied = false, returning = false }) {
   const context = await browser.newContext({
     serviceWorkers: 'block',
     viewport: mobile ? { width: 375, height: 700 } : { width: 1280, height: 800 },
@@ -14,7 +15,7 @@ async function exercise({ mobile = false, standalone = false, denied = false }) 
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  let enabled = false;
+  let enabled = returning;
   const actions = [];
   await page.routeWebSocket('**/*', () => {});
   await page.route('**/*', async route => {
@@ -27,8 +28,9 @@ async function exercise({ mobile = false, standalone = false, denied = false }) 
       const body = req.postDataJSON();
       actions.push(body.action);
       if (body.action !== 'status') {
-        assert.deepEqual(body, { action: body.action, endpoint: 'https://web.push.apple.com/synthetic' });
-        enabled = body.action === 'enable';
+        assert.deepEqual(body, { action: body.action, endpoint: 'https://web.push.apple.com/synthetic',
+          ...(body.action === 'disable' ? {} : { keys }) });
+        if (body.action !== 'refresh') enabled = body.action === 'enable';
       }
       return route.fulfill({ json: { enabled, publicKey: Buffer.alloc(65, 5).toString('base64url') } });
     }
@@ -40,12 +42,12 @@ async function exercise({ mobile = false, standalone = false, denied = false }) 
     if (!/^[a-zA-Z0-9_.-]+\.(js|html|css)$/.test(file)) return route.abort();
     await route.fulfill({ path: fileURLToPath(new URL('../public/' + file, import.meta.url)) });
   });
-  await page.addInitScript(({ standalone, denied }) => {
+  await page.addInitScript(({ standalone, denied, returning, keys }) => {
     localStorage.setItem('cc_token', 'synthetic');
     Object.defineProperty(navigator, 'standalone', { value: standalone });
-    Object.defineProperty(window, 'Notification', { value: { permission: denied ? 'denied' : 'default' } });
+    Object.defineProperty(window, 'Notification', { value: { permission: denied ? 'denied' : returning ? 'granted' : 'default' } });
     Object.defineProperty(window, 'PushManager', { value: class {} });
-    let sub = null;
+    let sub = returning ? { endpoint: 'https://web.push.apple.com/synthetic', toJSON: () => ({ keys }) } : null;
     window.calls = [];
     const registration = {
       update: async () => {},
@@ -54,16 +56,34 @@ async function exercise({ mobile = false, standalone = false, denied = false }) 
         subscribe: async options => {
           if (!options.userVisibleOnly || options.applicationServerKey.length !== 65) throw Error('bad key');
           window.calls.push('subscribe');
-          return sub = { options, endpoint: 'https://web.push.apple.com/synthetic',
+          return sub = { options, toJSON: () => ({ keys }), endpoint: 'https://web.push.apple.com/synthetic',
             unsubscribe: async () => { window.calls.push('unsubscribe'); sub = null; return true; } };
         },
       },
     };
     Object.defineProperty(navigator, 'serviceWorker', { value: {
-      getRegistration: async () => registration, register: async () => registration, addEventListener() {},
+      getRegistration: async () => registration, register: async () => registration, controller: {},
+      addEventListener(type, fn) { if (type === 'message') window.deliver = fn; },
     } });
-  }, { standalone, denied });
+  }, { standalone, denied, returning, keys });
   await page.goto(origin);
+  if (returning) {
+    await expect.poll(() => actions).toEqual(['refresh']);
+    assert.deepEqual(await page.evaluate(() => window.calls), []);
+    await page.evaluate(() => {
+      const source = navigator.serviceWorker.controller;
+      const data = { type: 'box-open-reply', id: 'session-123' };
+      window.deliver({ source: {}, data });
+      window.deliver({ source, data: { ...data, id: '../invalid' } });
+      if (location.pathname.includes('/sessions/')) throw Error('unexpected navigation');
+      window.deliver({ source, data });
+    });
+    await expect(page).toHaveURL(origin + '/sessions/session-123/new-chat');
+    assert.deepEqual(errors, []);
+    await context.close();
+    console.log('Box existing subscription upgrade and reply click OK');
+    return;
+  }
   if (!mobile) await page.evaluate(() => window.dispatchEvent(Object.assign(new Event('beforeinstallprompt'), {
     prompt: () => { window.prompted = true; }, userChoice: Promise.resolve({ outcome: 'accepted' }),
   })));
@@ -119,6 +139,7 @@ async function exercise({ mobile = false, standalone = false, denied = false }) 
   console.log('Box device settings OK', { mobile, standalone, denied });
 }
 try {
+  await exercise({ mobile: true, standalone: true, returning: true });
   await exercise({});
   await exercise({ mobile: true });
   await exercise({ mobile: true, standalone: true });
