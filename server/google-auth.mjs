@@ -97,8 +97,12 @@ export function createGoogleAuth({ cfg, stateFile, fetchImpl = fetch, now = () =
   function resolveSession(token) {
     const t = String(token || '');
     if (!t.startsWith(SESSION_PREFIX) || !enabled()) return null;
-    const h = sha(t);
-    const s = live().find((x) => x.hash === h);
+    return resolveSessionHash(sha(t));
+  }
+
+  function resolveSessionHash(hash) {
+    if (!enabled()) return null;
+    const s = live().find((x) => x.hash === hash);
     return s && allowed().includes(s.email) ? s.email : null;
   }
 
@@ -170,5 +174,5 @@ export function createGoogleAuth({ cfg, stateFile, fetchImpl = fetch, now = () =
     return { status: 'ok', token: flow.token, email: flow.email };
   }
 
-  return { enabled, start, callback, poll, resolveSession, revokeSession, allowed };
+  return { enabled, start, callback, poll, resolveSession, resolveSessionHash, revokeSession, allowed };
 }
