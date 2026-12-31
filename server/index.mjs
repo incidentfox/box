@@ -2,7 +2,7 @@
 // Native-style chat UI backed by `claude` headless stream-json (per-turn resume),
 // so every box session is listable/resumable, with bash mode, @files, /skills,
 // bilingual voice, and image attach. Token-gated; sits behind a Cloudflare tunnel.
-import { createReplyPush, replyDetails, shouldNotifyReply } from './reply-push.mjs';
+import { createReplyPush, replyDetails, replyPreview, shouldNotifyReply } from './reply-push.mjs';
 import express from 'express';
 import { WebSocketServer, WebSocket as WSClient } from 'ws';
 import { createServer } from 'node:http';
@@ -2960,7 +2960,10 @@ const requireOwner = (req, res, next) => {
   return next();
 };
 
+let previewDevice = '';
+try { previewDevice = readFileSync(join(STATE_DIR, 'reply-preview-device'), 'utf8').trim(); } catch {}
 const replyPush = createReplyPush({
+  previewDevice,
   file: join(STATE_DIR, 'reply-push.json'), ownerToken: AUTH_TOKEN,
   validGoogleSession: googleAuth.resolveSessionHash,
   contact: cfg('BOX_PUSH_CONTACT') || undefined,
@@ -6106,7 +6109,7 @@ async function runWorker(s) {
     if (msg.parentId) s.parentId = msg.parentId;
     if (msg.parentTitle) s.parentTitle = msg.parentTitle;
     if (msg.title) s.title = msg.title;
-    s.curText = ''; s.curTools = []; s.curParts = []; s.voiceFinalText = ''; s.canceled = false; s.lastTurnError = ''; s.usageBlocked = false; s.lastActivityAt = Date.now(); s.activityLabel = 'Starting'; s.curUser = msg.displayText != null ? msg.displayText : msg.text; s.curUserImages = msg.images || [];
+    s.curText = ''; s.curTools = []; s.curParts = []; s.finalMessage = ''; s.canceled = false; s.lastTurnError = ''; s.usageBlocked = false; s.lastActivityAt = Date.now(); s.activityLabel = 'Starting'; s.curUser = msg.displayText != null ? msg.displayText : msg.text; s.curUserImages = msg.images || [];
     s.curAuthor = msg.author || null;   // so a mid-turn (re)subscriber sees who asked
     if (s.sessionId) { addRunning(s.sessionId); unarchiveOnResume(s.sessionId); } // a new message resumes the chat → bring it out of the archive (and out of the reaper's reach)
     bcast(s, { type: 'turn_start', qid: msg.qid, text: msg.displayText != null ? msg.displayText : msg.text, mode: msg.mode, agent: s.agent, images: msg.images || [], author: msg.author || null });
@@ -6138,10 +6141,16 @@ async function runWorker(s) {
       break;
     }
     const allText = s.curParts.filter((part) => part && part.t === 'text').map((part) => part.text).join('').trim() || String(s.curText || '').trim();
-    const completedText = msg.voiceOnly && s.voiceFinalText.trim() ? s.voiceFinalText.trim() : allText;
+    const completedText = msg.voiceOnly && s.finalMessage.trim() ? s.finalMessage.trim() : allText;
     if (shouldNotifyReply(s, msg, completedText, !sessionUsesTeamSandbox(s) && !sessionInTeamWorkspaceOf(s) && !team.isShared(s.sessionId))) {
       // Push delivery must never delay the next turn or affect queue recovery.
-      replyPush.notify(replyDetails(s.sessionId, s.agent, Date.now() - replyStartedAt, completedText)).catch(() => {});
+      replyPush.notify(replyDetails(s.sessionId, s.agent, Date.now() - replyStartedAt, completedText), () => {
+        const file = (!s.agent || s.agent === 'claude') && jsonlPath(s.sessionId);
+        const meta = file ? titleMeta(file) : {};
+        const title = meta.custom || loadNames()[s.sessionId] || meta.ai || s.title || (file && sessionTitle(file));
+        const last = s.curParts.findLast(part => part?.t === 'text' && part.text.trim());
+        return replyPreview(title, s.finalMessage || last?.text || completedText);
+      }).catch(() => {});
     }
     if (typeof msg.onComplete === 'function') {
       try { msg.onComplete({ text: completedText, sessionId: s.sessionId || '', agent: s.agent || msg.agent || 'claude', error: s.lastTurnError || '', canceled: !!s.canceled }); } catch {}
@@ -6456,7 +6465,7 @@ function runCodexTurn(s, msg, resolve) {
         // being text — right after a tool the client opens a fresh text element, so a
         // leading separator there would render a stray empty paragraph.
         const raw = ev.delta || '';
-        if (msg.voiceOnly && raw.trim()) s.voiceFinalText = raw;
+        if (raw.trim()) s.finalMessage = raw;
         if (msg.voiceOnly && typeof msg.onText === 'function' && raw.trim()) {
           try { msg.onText(raw); } catch {}
         }

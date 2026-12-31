@@ -194,6 +194,10 @@ The same Settings sheet includes **Prompts & hooks** for viewing/editing the bui
 dispatch/review/fork/status prompts and the known Box hook scripts. Prompt overrides live in
 `~/.cc-mobile/prompt-overrides.json`; hook edits are written to `~/.claude/hooks/`.
 
+### Personal reply previews
+
+By default, reply alerts hide chat titles and text. To allow lock-screen previews on one trusted subscription, store its `previewId(device)` (from `server/reply-push.mjs`, using the matching device in `~/.cc-mobile/reply-push.json`) in `~/.cc-mobile/reply-preview-device` and restart Box. The file contains only a fingerprint. A different endpoint or encryption key disables previews. Clear the fingerprint and restart to turn them off, or disable notifications in **Install & notifications**.
+
 ## Giving an agent a password or key
 
 Never paste one into a chat: it stays in the transcript. An agent asks for it with

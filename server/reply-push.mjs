@@ -40,11 +40,22 @@ function authorization(state, endpoint, contact) {
   return 'vapid t=' + token + '.' + signature.toString('base64url') + ', k=' + state.publicKey;
 }
 
-// Owner preferences are local to this Box. Never store the bearer. Only send
-// encrypted metadata, or an empty push for legacy subscriptions.
-export function createReplyPush({ file, ownerToken, validGoogleSession, send = fetch,
+function excerpt(value, limit) {
+  const chars = Array.from(String(value || '').slice(0, 4096).replace(/[\s\x00-\x1f]+/g, ' ').trim());
+  return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : chars.join('');
+}
+
+// Bind previews to the specific subscription and encryption key, even after a refresh.
+export const previewId = device => digest(device.endpoint + '\n' + device.keys.p256dh);
+
+export function replyPreview(title, text) {
+  return { title: excerpt(title, 80) || 'Box', body: excerpt(text, 320) };
+}
+
+export function createReplyPush({ file, ownerToken, validGoogleSession, send = fetch, previewDevice = '',
   contact = 'https://github.com/incidentfox/box' }) {
   const owner = digest(ownerToken);
+  const previews = device => !!device?.keys && !!previewDevice && previewId(device) === previewDevice;
   let state;
   const inFlight = new Set();
   const live = d => pushDestination(d.endpoint) && (d.session === owner || validGoogleSession(d.session));
@@ -97,10 +108,11 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
         }
         save({ ...state, devices });
       }
-      return res.json({ publicKey: state.publicKey, enabled: state.devices.some(d => d.endpoint === endpoint && d.session === session) });
+      const device = state.devices.find(d => d.endpoint === endpoint && d.session === session);
+      return res.json({ publicKey: state.publicKey, enabled: !!device, previews: previews(device) });
     } catch { return res.sendStatus(503); }
   }
-  async function notify(details) {
+  async function notify(details, getPreview) {
     load(false);
     if (!state?.devices.length) return;
     const devices = state.devices.filter(live);
@@ -115,7 +127,11 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
         const headers = { Authorization: authorization(state, endpoint, contact), TTL: '120' };
         let body;
         if (rich) {
-          body = encryptReply(device.keys, details);
+          let preview;
+          if (previews(device) && getPreview) {
+            try { preview = getPreview(); } catch { /* deliver metadata if title lookup fails */ }
+          }
+          body = encryptReply(device.keys, preview?.body ? { ...details, ...preview } : details);
           headers['Content-Encoding'] = 'aes128gcm';
           headers['Content-Type'] = 'application/octet-stream';
         } else if (new URL(endpoint).hostname !== 'web.push.apple.com') {
@@ -142,7 +158,7 @@ export function shouldNotifyReply(s, msg, text, personal) {
     !s.queue.length && !msg.voiceOnly && msg.mode !== 'bash' && !msg.taskFinisherContinuation);
 }
 
-// Never pass a title, reply excerpt, file name, tool input, or URL to the worker.
+// Default payload contains only metadata.
 export function replyDetails(id, agent, ms, text) {
   if (typeof id !== 'string' || !/^[\w-]{6,96}$/.test(id)) return null;
   text = text.slice(-64000);

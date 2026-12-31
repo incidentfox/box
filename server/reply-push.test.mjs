@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, statSync, existsSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { createReplyPush, replyDetails, shouldNotifyReply, pushDestination } from './reply-push.mjs';
+import { previewId, replyPreview, createReplyPush, replyDetails, shouldNotifyReply, pushDestination } from './reply-push.mjs';
 
 const endpoint = 'https://web.push.apple.com/opaque';
 const second = 'https://fcm.googleapis.com/fcm/send/opaque';
@@ -231,7 +231,25 @@ test('encrypted metadata reaches the right device for simultaneous chats, withou
   for (const replies of received.values()) assert.deepEqual(new Set(replies), new Set([details, other]));
 });
 
-test('reply alerts show known labels only and click through to a local session', async () => {
+test('only the selected subscription gets bounded previews, and rotating its key revokes them', async t => {
+  const phone = subscription(), desktop = subscription();
+  const f = fixture(t, { previewDevice: previewId({ endpoint, keys: phone.keys }) });
+  assert.equal(f.request('enable', endpoint, undefined, phone.keys).previews, true);
+  assert.equal(f.request('enable', second, undefined, desktop.keys).previews, false);
+  const details = replyDetails('session-1', 'claude', 3000, 'Done');
+  const preview = replyPreview('Weekend hike', '🌲'.repeat(500));
+  assert.equal(preview.body, '🌲'.repeat(319) + '…');
+  await f.push.notify(details, () => preview);
+  assert.deepEqual(phone.read(f.sent[0][1].body), { ...details, ...preview });
+  assert.ok(f.sent[0][1].body.length < 4096);
+  assert.deepEqual(desktop.read(f.sent[1][1].body), details);
+  assert.equal(f.request('refresh', endpoint, undefined, desktop.keys).previews, false);
+  let read = false;
+  await f.push.notify(details, () => { read = true; return preview; });
+  assert.equal(read, false);
+});
+
+test('reply alerts show previews or known labels and click through to a local session', async () => {
   const handlers = {}, windows = [], actions = [];
   let shown;
   const self = {
@@ -251,6 +269,10 @@ test('reply alerts show known labels only and click through to a local session',
   assert.equal(shown.title, 'Codex replied in 2m 8s');
   assert.equal(shown.body, 'Report ready · 2 files · Tap to open chat');
   assert.ok(!JSON.stringify(shown).includes('private'));
+  await fire('push', { data: { json: () => ({ ...data, ...replyPreview('Weekend hike', 'The trail is open.') }) } });
+  assert.equal(shown.title, 'Weekend hike');
+  assert.equal(shown.body, 'The trail is open.');
+  assert.equal(shown.tag, 'box-reply-session-1');
   const click = () => fire('notificationclick', { notification: { ...shown, close() {} } });
   await click();
   windows.push({ frameType: 'top-level', url: 'https://box.test/', postMessage: msg => actions.push({ ...msg }), focus: () => actions.push('focus') });

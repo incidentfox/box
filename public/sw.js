@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable + caches the shell so it
 // opens instantly. Network-first for everything; falls back to cache offline.
-const CACHE = 'cc-mobile-v168';
+const CACHE = 'cc-mobile-v169';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -44,6 +44,9 @@ function replyNotification(event) {
   const icon = '/icons/icon-192.png';
   if (!id || !agent || !Number.isSafeInteger(info.seconds) || info.seconds < 1) {
     return ['Box', { body: 'A reply is ready. Open Box to read it.', icon, tag: 'box-reply' }];
+  }
+  if (typeof info.title === 'string' && info.title.trim() && typeof info.body === 'string' && info.body.trim()) {
+    return [info.title, { body: info.body, icon, tag: 'box-reply-' + id, data: { id } }];
   }
   const cues = [];
   if (info.question === true) cues.push('Question for you');

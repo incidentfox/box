@@ -1720,7 +1720,7 @@ async function openDeviceSettings() {
       <section><h4>Home Screen</h4><p id="boxInstallHint" role="status"></p>
         <button id="boxInstall" hidden>Install Box</button></section>
       <section><h4>Personal replies</h4>
-        <p>See who replied, how long it took, and whether a report or files are ready. Tap to open the chat. Titles and messages stay private.</p>
+        <p id="replyHint">Tap a notification to open the chat.</p>
         <p id="replyStatus" role="status">Checking this device…</p>
         <button id="replyToggle" hidden></button></section>
       <button id="deviceDone">Done</button>
@@ -1742,10 +1742,13 @@ async function openDeviceSettings() {
     const registration = await navigator.serviceWorker.getRegistration();
     const manager = registration.pushManager;
     let sub = await manager.getSubscription();
-    let { publicKey, enabled } = await replyDevice('status', sub, token);
+    let { publicKey, enabled, previews } = await replyDevice('status', sub, token);
     const bytes = atob(publicKey.replace(/-/g, '+').replace(/_/g, '/'));
     const applicationServerKey = Uint8Array.from(bytes, c => c.charCodeAt(0));
     function render() {
+      $('replyHint').textContent = enabled && previews
+        ? 'Your lock screen may show the chat title and reply text. Tap to open the chat.'
+        : 'See who replied and how long it took. Chat titles and messages stay hidden.';
       const denied = Notification.permission === 'denied';
       status.textContent = denied ? blocked : enabled ? 'On for this device.' : 'Off for this device.';
       toggle.textContent = enabled ? 'Turn off notifications' : 'Turn on notifications';
@@ -1775,7 +1778,7 @@ async function openDeviceSettings() {
           }
           sub ||= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
           if (token !== TOKEN) return void await sub.unsubscribe();
-          ({ enabled } = await replyDevice('enable', sub, token));
+          ({ enabled, previews } = await replyDevice('enable', sub, token));
           if (token !== TOKEN) return void await forgetReplyDevice(token);
         }
         render();
