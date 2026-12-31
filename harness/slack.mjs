@@ -21,8 +21,10 @@ function loadEnvFile(path) {
 
 const localEnv = loadEnvFile(join(ROOT, '.env'));
 const extraEnv = loadEnvFile(process.env.EXTRA_ENV_FILE || localEnv.EXTRA_ENV_FILE || '');
+// The login the box itself uses. The vault still has tokens Slack has switched off.
+const boxEnv = loadEnvFile(join(HOME, '.config/box/slack-events.env'));
 const vaultEnv = loadEnvFile('/run/software-factory/secrets.env');
-const cfg = (k, d = '') => process.env[k] || localEnv[k] || extraEnv[k] || vaultEnv[k] || d;
+const cfg = (k, d = '') => process.env[k] || localEnv[k] || extraEnv[k] || boxEnv[k] || vaultEnv[k] || d;
 
 function usage(code = 0) {
   const out = `Usage:
