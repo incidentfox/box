@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createECDH, createHash, createHmac, createDecipheriv, randomBytes, createPublicKey, verify } from 'node:crypto';
 import { mkdtempSync, readFileSync, statSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { createReplyPush, shouldNotifyReply, pushDestination } from './reply-push.mjs';
+import { createReplyPush, replyDetails, shouldNotifyReply, pushDestination } from './reply-push.mjs';
 
 const endpoint = 'https://web.push.apple.com/opaque';
 const second = 'https://fcm.googleapis.com/fcm/send/opaque';
@@ -20,8 +20,8 @@ function fixture(t, overrides = {}) {
     ...overrides,
   };
   let push = createReplyPush(options);
-  function request(action, target, token = options.ownerToken) {
-    return push.manage({ body: { action, endpoint: target }, headers: { authorization: 'Bearer ' + token } }, {
+  function request(action, target, token = options.ownerToken, keys) {
+    return push.manage({ body: { action, endpoint: target, keys }, headers: { authorization: 'Bearer ' + token } }, {
       set: (name, value) => assert.deepEqual([name, value], ['Cache-Control', 'no-store']),
       json: data => data, sendStatus: status => status,
     });
@@ -139,7 +139,7 @@ test('only successful final personal text turns trigger alerts', () => {
   assert.equal(check({}, {}, 'done', false), false);
 });
 
-test('service worker ignores push payload and click data, focuses an existing window or opens Box', async () => {
+test('service worker ignores malformed push payload and click data, focuses an existing window or opens Box', async () => {
   const handlers = {}, windows = [], calls = [];
   const self = {
     addEventListener: (type, fn) => { handlers[type] = fn; },
@@ -154,4 +154,109 @@ test('service worker ignores push payload and click data, focuses an existing wi
   windows.push({ frameType: 'top-level', url: 'https://box.test/', focus: () => calls.push('focus') });
   handlers.notificationclick(event); await event.task;
   assert.deepEqual(calls, [['Box', 'A reply is ready. Open Box to read it.'], '/', 'focus']);
+});
+
+function subscription() {
+  const client = createECDH('prime256v1');
+  const peer = client.generateKeys();
+  const auth = randomBytes(16);
+  const keys = { auth: auth.toString('base64url'), p256dh: peer.toString('base64url') };
+  function read(body) {
+    // Browser side of RFC 8291, using the one-block HMAC derivations independently.
+    const mac = (key, ...parts) => parts.reduce((h, part) => h.update(part), createHmac('sha256', key)).digest();
+    assert.equal(body.readUInt32BE(16), 4096);
+    assert.equal(body[20], 65);
+    const sender = body.subarray(21, 86);
+    const prkKey = mac(auth, client.computeSecret(sender));
+    const ikm = mac(prkKey, 'WebPush: info\0', peer, sender, Buffer.of(1));
+    const prk = mac(body.subarray(0, 16), ikm);
+    const derive = (label, n) => mac(prk, 'Content-Encoding: ' + label + '\0', Buffer.of(1)).subarray(0, n);
+    const decipher = createDecipheriv('aes-128-gcm', derive('aes128gcm', 16), derive('nonce', 12));
+    decipher.setAuthTag(body.subarray(-16));
+    const clear = Buffer.concat([decipher.update(body.subarray(86, -16)), decipher.final()]);
+    let end = clear.length - 1;
+    while (clear[end] === 0) end--;
+    assert.equal(clear[end], 2);
+    return JSON.parse(clear.subarray(0, end));
+  }
+  return { keys, read };
+}
+
+test('refresh only upgrades a matching opted-in device and cannot revive disabled alerts', async t => {
+  const f = fixture(t, { validGoogleSession: hash => hash === createHash('sha256').update('gs_test').digest('hex') });
+  const { keys } = subscription();
+  const refresh = token => f.request('refresh', endpoint, token, keys);
+  assert.equal(refresh().enabled, false);
+  assert.equal(existsSync(f.file), false);
+  assert.equal(f.request('enable', endpoint, undefined, { ...keys, p256dh: 'invalid' }), 400);
+  f.request('enable', endpoint);
+  assert.equal(refresh('gs_test').enabled, false);
+  assert.equal(refresh('guest'), 403);
+  assert.equal(f.request('refresh', endpoint), 400);
+  assert.equal(refresh().enabled, true);
+  f.restart();
+  await f.push.notify(replyDetails('session-1', 'codex', 510, 'Hello'));
+  assert.ok(f.sent[0][1].body);
+  f.request('disable', endpoint);
+  assert.equal(refresh().enabled, false);
+  await f.push.notify();
+  assert.equal(f.sent.length, 1);
+});
+
+test('encrypted metadata reaches the right device for simultaneous chats, without raw content', async t => {
+  const f = fixture(t);
+  const phone = subscription(), desktop = subscription();
+  f.request('enable', endpoint, undefined, { ...phone.keys, excess: 'private' });
+  f.request('enable', second, undefined, desktop.keys);
+  assert.ok(!readFileSync(f.file, 'utf8').includes('excess'));
+  const details = replyDetails('session-1', 'codex', 128000,
+    'Private [title](/mnt/data/reports/20261230-private.html) [a](/mnt/data/private) [b](/mnt/data/private) [c](https://github.com/org/project/pull/7) Ready?');
+  assert.deepEqual(details, { id: 'session-1', agent: 'codex', seconds: 128, report: true, pull: true, files: 1, question: true, words: 6 });
+  assert.equal(replyDetails('/bad', 'codex', 1, ''), null);
+  const other = replyDetails('session-2', 'unknown', 0, '/mnt/data/reports/20261230-review.html');
+  assert.equal(other.report, true);
+  assert.equal(other.agent, 'box');
+  await Promise.all([f.push.notify(details), f.push.notify(other)]);
+  assert.equal(f.sent.length, 4);
+  const received = new Map([[phone, []], [desktop, []]]);
+  for (const [url, { body, headers }] of f.sent) {
+    assert.equal(headers['Content-Encoding'], 'aes128gcm');
+    assert.equal(headers.Topic, undefined);
+    assert.equal(body.length, 358);
+    assert.ok(!body.includes('session-'));
+    const device = url === endpoint ? phone : desktop;
+    received.get(device).push(device.read(body));
+    assert.throws(() => (url === endpoint ? desktop : phone).read(body));
+  }
+  for (const replies of received.values()) assert.deepEqual(new Set(replies), new Set([details, other]));
+});
+
+test('reply alerts show known labels only and click through to a local session', async () => {
+  const handlers = {}, windows = [], actions = [];
+  let shown;
+  const self = {
+    addEventListener: (type, fn) => { handlers[type] = fn; },
+    location: { origin: 'https://box.test' },
+    registration: { showNotification: (title, options) => { shown = { title, ...options }; } },
+    clients: { matchAll: async () => windows, openWindow: path => actions.push(path) },
+  };
+  runInNewContext(readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'), { self, URL });
+  const fire = async (type, props) => {
+    let task;
+    handlers[type]({ ...props, waitUntil(p) { task = p; } });
+    await task;
+  };
+  const data = { agent: 'codex', id: 'session-1', seconds: 128, files: 2, report: true, title: 'private', url: 'https://other.test' };
+  await fire('push', { data: { json: () => data } });
+  assert.equal(shown.title, 'Codex replied in 2m 8s');
+  assert.equal(shown.body, 'Report ready · 2 files · Tap to open chat');
+  assert.ok(!JSON.stringify(shown).includes('private'));
+  const click = () => fire('notificationclick', { notification: { ...shown, close() {} } });
+  await click();
+  windows.push({ frameType: 'top-level', url: 'https://box.test/', postMessage: msg => actions.push({ ...msg }), focus: () => actions.push('focus') });
+  await click();
+  assert.deepEqual(actions, ['/sessions/session-1', { type: 'box-open-reply', id: 'session-1' }, 'focus']);
+  await fire('push', { data: { json: () => ({ ...data, id: 'https://other.test' }) } });
+  assert.equal(shown.tag, 'box-reply');
+  assert.equal(shown.data, undefined);
 });

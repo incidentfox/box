@@ -1699,7 +1699,8 @@ async function replyDevice(action, sub, token) {
   const response = await fetch('/api/reply-push', {
     method: 'POST', keepalive: action === 'disable', signal: AbortSignal.timeout(10000),
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, endpoint: sub?.endpoint }),
+    body: JSON.stringify({ action, endpoint: sub?.endpoint,
+      keys: action === 'enable' || action === 'refresh' ? sub?.toJSON?.().keys : undefined }),
   });
   if (!response.ok) throw new Error('Could not update notifications');
   return response.json();
@@ -1719,7 +1720,7 @@ async function openDeviceSettings() {
       <section><h4>Home Screen</h4><p id="boxInstallHint" role="status"></p>
         <button id="boxInstall" hidden>Install Box</button></section>
       <section><h4>Personal replies</h4>
-        <p>Get an alert when a personal chat finishes. The alert says “A reply is ready” and hides the chat title and message.</p>
+        <p>See who replied, how long it took, and whether a report or files are ready. Tap to open the chat. Titles and messages stay private.</p>
         <p id="replyStatus" role="status">Checking this device…</p>
         <button id="replyToggle" hidden></button></section>
       <button id="deviceDone">Done</button>
@@ -7532,7 +7533,26 @@ if ('serviceWorker' in navigator) {
     reloadingForServiceWorkerUpdate = true;
     location.reload();
   });
+  navigator.serviceWorker.addEventListener('message', event => {
+    const { type, id } = event.data || {};
+    if (!TOKEN || isGuestHere() || !event.source || event.source !== navigator.serviceWorker.controller ||
+        type !== 'box-open-reply' || typeof id !== 'string' || !/^[\w-]{6,96}$/.test(id)) return;
+    const open = () => {
+      if (!TOKEN || isGuestHere()) return;
+      closeSheet();
+      openChat({ id, workspace: 'personal' });
+    };
+    if (recording || images.length) toast('Reply ready', 10000, { label: 'Open chat', fn: open });
+    else open();
+  });
   navigator.serviceWorker.register('/sw.js').then((registration) => {
+    // Upgrade opted-in devices without prompting, subscribing or enabling anything.
+    const token = TOKEN;
+    if (token && !isGuestHere() && registration.pushManager && window.Notification?.permission === 'granted') {
+      registration.pushManager.getSubscription().then(sub => {
+        if (token === TOKEN && !isGuestHere() && sub?.toJSON?.().keys) return replyDevice('refresh', sub, token);
+      }).catch(() => {});
+    }
     registration.update().catch(() => {});
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) registration.update().catch(() => {});
