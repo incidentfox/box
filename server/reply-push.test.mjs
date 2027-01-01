@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, statSync, existsSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { previewId, replyPreview, createReplyPush, replyDetails, shouldNotifyReply, pushDestination } from './reply-push.mjs';
+import { noteDetails, previewId, replyPreview, createReplyPush, replyDetails, shouldNotifyReply, pushDestination } from './reply-push.mjs';
 
 const endpoint = 'https://web.push.apple.com/opaque';
 const second = 'https://fcm.googleapis.com/fcm/send/opaque';
@@ -281,4 +281,47 @@ test('reply alerts show previews or known labels and click through to a local se
   await fire('push', { data: { json: () => ({ ...data, id: 'https://other.test' }) } });
   assert.equal(shown.tag, 'box-reply');
   assert.equal(shown.data, undefined);
+});
+
+test('a note reports delivery, waits for a sleeping phone and keeps its text to the trusted device', async t => {
+  const phone = subscription(), desktop = subscription();
+  let status = 201;
+  const sent = [];
+  const f = fixture(t, { previewDevice: previewId({ endpoint, keys: phone.keys }),
+    send: async (...args) => { sent.push(args); return { status }; } });
+  const details = noteDetails({ id: 'session-1', title: 'Acme', text: 'OK to resend?', question: true });
+  assert.equal(await f.push.note(details), 0);
+  f.request('enable', endpoint, undefined, phone.keys);
+  f.request('enable', second, undefined, desktop.keys);
+  assert.equal(await f.push.note(details), 2);
+  assert.equal(sent[0][1].headers.TTL, '86400');
+  assert.equal(phone.read(sent[0][1].body).body, 'OK to resend?');
+  assert.ok(!JSON.stringify(desktop.read(sent[1][1].body)).includes('resend'));
+  status = 500;
+  assert.equal(await f.push.note(details), 0);
+  status = 410;
+  assert.equal(await f.push.note(details), 0);
+  assert.equal(f.request('status', endpoint).enabled, false);
+  assert.equal(noteDetails({ id: '../bad', text: 'x' }), null);
+  assert.equal(noteDetails({ text: ' ' }), null);
+  assert.equal(noteDetails({ text: 'x' }).title, 'Box');
+});
+
+test('notes show with or without a chat and do not share the reply tag', async () => {
+  const handlers = {}; let shown, opened;
+  const self = {
+    addEventListener: (type, fn) => { handlers[type] = fn; }, location: { origin: 'https://box.test' },
+    registration: { showNotification: (title, options) => { shown = { title, ...options }; } },
+    clients: { matchAll: async () => [], openWindow: path => { opened = path; } },
+  };
+  runInNewContext(readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'), { self, URL });
+  const show = async details => {
+    let task; const waitUntil = p => { task = p; };
+    handlers.push({ data: { json: () => details }, waitUntil }); await task;
+    handlers.notificationclick({ notification: { ...shown, close() {} }, waitUntil }); await task;
+  };
+  await show(noteDetails({ id: 'session-1', title: 'Acme', text: 'OK to resend?' }));
+  assert.deepEqual([shown.title, shown.body, shown.tag, opened], ['Acme', 'OK to resend?', 'box-note-session-1', '/sessions/session-1']);
+  await show(noteDetails({ text: 'Someone emailed.' }));
+  assert.deepEqual([shown.title, shown.body, shown.tag, opened], ['Box', 'Someone emailed.', undefined, '/']);
 });

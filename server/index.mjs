@@ -2,7 +2,7 @@
 // Native-style chat UI backed by `claude` headless stream-json (per-turn resume),
 // so every box session is listable/resumable, with bash mode, @files, /skills,
 // bilingual voice, and image attach. Token-gated; sits behind a Cloudflare tunnel.
-import { createReplyPush, replyDetails, replyPreview, shouldNotifyReply } from './reply-push.mjs';
+import { createReplyPush, noteDetails, replyDetails, replyPreview, shouldNotifyReply } from './reply-push.mjs';
 import express from 'express';
 import { WebSocketServer, WebSocket as WSClient } from 'ws';
 import { createServer } from 'node:http';
@@ -2969,6 +2969,26 @@ const replyPush = createReplyPush({
   contact: cfg('BOX_PUSH_CONTACT') || undefined,
 });
 app.post('/api/reply-push', requireOwner, replyPush.manage);
+const pushTitle = (id, agent, fallback) => {
+  const file = (!agent || agent === 'claude') && jsonlPath(id);
+  const meta = file ? titleMeta(file) : {};
+  return meta.custom || loadNames()[id] || meta.ai || fallback || (file && sessionTitle(file));
+};
+// An agent's own notification (scripts on this host). A question ends its turn, so the usual
+// "replied" alert for that turn would only repeat it.
+const askedAt = new Map();
+app.post('/api/notify', requireOwner, async (req, res) => {
+  const { sessionId: id, text, title, question } = req.body || {};
+  if (typeof text !== 'string') return res.sendStatus(400);
+  const valid = typeof id === 'string' && /^[\w-]{6,96}$/.test(id);
+  const details = noteDetails({ id, text, question, title: title || (valid && pushTitle(id)) });
+  if (!details) return res.sendStatus(400);
+  try {
+    const delivered = await replyPush.note(details);
+    if (delivered && id && question === true) askedAt.set(id, Date.now());
+    return res.json({ delivered });
+  } catch { return res.sendStatus(503); }
+});
 
 // Cross-origin support for teammates whose own Box runs on a different host: the Team
 // tab talks to THIS server directly. A wildcard origin is safe here because auth is a
@@ -6142,12 +6162,12 @@ async function runWorker(s) {
     }
     const allText = s.curParts.filter((part) => part && part.t === 'text').map((part) => part.text).join('').trim() || String(s.curText || '').trim();
     const completedText = msg.voiceOnly && s.finalMessage.trim() ? s.finalMessage.trim() : allText;
-    if (shouldNotifyReply(s, msg, completedText, !sessionUsesTeamSandbox(s) && !sessionInTeamWorkspaceOf(s) && !team.isShared(s.sessionId))) {
+    const asked = askedAt.get(s.sessionId) >= replyStartedAt;
+    askedAt.delete(s.sessionId);
+    if (!asked && shouldNotifyReply(s, msg, completedText, !sessionUsesTeamSandbox(s) && !sessionInTeamWorkspaceOf(s) && !team.isShared(s.sessionId))) {
       // Push delivery must never delay the next turn or affect queue recovery.
       replyPush.notify(replyDetails(s.sessionId, s.agent, Date.now() - replyStartedAt, completedText), () => {
-        const file = (!s.agent || s.agent === 'claude') && jsonlPath(s.sessionId);
-        const meta = file ? titleMeta(file) : {};
-        const title = meta.custom || loadNames()[s.sessionId] || meta.ai || s.title || (file && sessionTitle(file));
+        const title = pushTitle(s.sessionId, s.agent, s.title);
         const last = s.curParts.findLast(part => part?.t === 'text' && part.text.trim());
         return replyPreview(title, s.finalMessage || last?.text || completedText);
       }).catch(() => {});

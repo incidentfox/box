@@ -42,10 +42,15 @@ function replyNotification(event) {
   const id = chatId(info?.id);
   const agent = agents.get(info?.agent);
   const icon = '/icons/icon-192.png';
+  const written = typeof info?.title === 'string' && info.title.trim() && typeof info.body === 'string' && info.body.trim();
+  if (info?.note === true && written) {
+    // Its own tag, so a later reply in the same chat does not replace an unread question.
+    return [info.title, { body: info.body, icon, tag: id ? 'box-note-' + id : undefined, data: { id } }];
+  }
   if (!id || !agent || !Number.isSafeInteger(info.seconds) || info.seconds < 1) {
     return ['Box', { body: 'A reply is ready. Open Box to read it.', icon, tag: 'box-reply' }];
   }
-  if (typeof info.title === 'string' && info.title.trim() && typeof info.body === 'string' && info.body.trim()) {
+  if (written) {
     return [info.title, { body: info.body, icon, tag: 'box-reply-' + id, data: { id } }];
   }
   const cues = [];
