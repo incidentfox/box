@@ -112,19 +112,32 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
       return res.json({ publicKey: state.publicKey, enabled: !!device, previews: previews(device) });
     } catch { return res.sendStatus(503); }
   }
-  async function notify(details, getPreview) {
+  function liveDevices() {
     load(false);
-    if (!state?.devices.length) return;
+    if (!state?.devices.length) return [];
     const devices = state.devices.filter(live);
     if (devices.length !== state.devices.length) save({ ...state, devices });
-    await Promise.allSettled(devices.map(async device => {
+    return devices;
+  }
+  async function post(device, { headers, body, ttl }) {
+    const response = await send(device.endpoint, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Authorization: authorization(state, device.endpoint, contact), TTL: String(ttl), ...headers }, body,
+    });
+    // Compare by identity so an old response cannot remove a re-enabled device.
+    if ([404, 410].includes(response.status)) save({ ...state, devices: state.devices.filter(d => d !== device) });
+    await response.body?.cancel();
+    return response.status >= 200 && response.status < 300;
+  }
+  async function notify(details, getPreview) {
+    await Promise.allSettled(liveDevices().map(async device => {
       const { endpoint } = device;
       const rich = device.keys && details;
       const key = rich ? JSON.stringify([endpoint, details.id]) : endpoint;
       if (inFlight.has(key)) return;
       inFlight.add(key);
       try {
-        const headers = { Authorization: authorization(state, endpoint, contact), TTL: '120' };
+        const headers = {};
         let body;
         if (rich) {
           let preview;
@@ -138,24 +151,34 @@ export function createReplyPush({ file, ownerToken, validGoogleSession, send = f
           // Apple rejects our optional collapse topic with BadWebPushTopic.
           headers.Topic = 'box-reply';
         }
-        const response = await send(endpoint, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-          headers, body,
-        });
-        // Compare by identity so an old response cannot remove a re-enabled device.
-        if ([404, 410].includes(response.status)) save({ ...state, devices: state.devices.filter(d => d !== device) });
-        await response.body?.cancel();
+        await post(device, { headers, body, ttl: 120 });
       } finally {
         inFlight.delete(key);
       }
     }));
   }
-  return { manage, notify };
+  /** A message an agent sends on purpose. Held a day for a phone that is off. Returns how many devices accepted it. */
+  async function note(details) {
+    const results = await Promise.allSettled(liveDevices().filter(d => d.keys).map(device => {
+      const { title, body, ...bare } = details;
+      return post(device, { ttl: 86400, body: encryptReply(device.keys, previews(device) ? details : bare),
+        headers: { Urgency: 'high', 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream' } });
+    }));
+    return results.filter(r => r.value === true).length;
+  }
+  return { manage, notify, note };
 }
 
 export function shouldNotifyReply(s, msg, text, personal) {
   return !!(personal && s.sessionId && text && !s.lastTurnError && !s.canceled && !s.usageBlocked &&
     !s.queue.length && !msg.voiceOnly && msg.mode !== 'bash' && !msg.taskFinisherContinuation);
+}
+
+/** Payload for `note`. Agent and seconds let a phone still on the previous service worker show it. */
+export function noteDetails({ id, title, text, question }) {
+  const preview = replyPreview(title, text);
+  if (!preview.body || (id != null && !/^[\w-]{6,96}$/.test(id))) return null;
+  return { note: true, ...(id && { id }), agent: 'claude', seconds: 1, question: question === true, ...preview };
 }
 
 // Default payload contains only metadata.
