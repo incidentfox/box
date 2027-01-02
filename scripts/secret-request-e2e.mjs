@@ -88,13 +88,30 @@ try {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('alert').getByText('should be 32 characters. This is 9.').waitFor();
     await shot('wrong-length');
-    // Dismissing the sheet drops what was typed.
+    // A stray tap beside the sheet keeps what was typed. Dismissing it drops it.
     await page.locator('#sheet').click({ position: { x: 5, y: 5 } });
+    assert.equal(await input.inputValue(), 'too-short');
+    await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => document.querySelector('.secretInput').value), '');
 
     await card.getByRole('button').click();
     await input.fill(VALUE);
     await shot('filled');
+    if (name === 'phone') {
+      // With the keyboard up the sheet is short. A tap on Save closes the keyboard, and the
+      // sheet must not move away under the finger: that tap used to close it and lose the value.
+      await page.evaluate(() => document.documentElement.style.setProperty('--app-h', '480px'));
+      const at = await page.getByRole('button', { name: 'Save', exact: true }).boundingBox();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      await page.mouse.down();
+      await page.evaluate(() => document.activeElement.blur());
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await card.getByText('Saved', { exact: true }).waitFor();
+      assert.equal(readFileSync(join(home, '.config/box/secrets', `token-${name}`), 'utf8'), VALUE);
+      await page.close();
+      continue;
+    }
     await page.getByText('Show', { exact: true }).click();
     assert.equal(await masking(), 'none');
     await input.press('Enter');

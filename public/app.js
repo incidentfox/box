@@ -126,7 +126,9 @@ function applyVV() {
 }
 if (vv) { vv.addEventListener('resize', applyVV); vv.addEventListener('scroll', applyVV); }
 document.addEventListener('focusin', applyVV);
-document.addEventListener('focusout', () => document.documentElement.style.removeProperty('--app-h'));
+// Later, not at once: the tap that closed the keyboard is still on its way to a button, and a
+// page that grows under the finger sends it somewhere else.
+document.addEventListener('focusout', () => setTimeout(applyVV, 350));
 window.addEventListener('pageshow', applyVV);
 applyVV();
 
@@ -6762,6 +6764,7 @@ async function openSecretRequest(id) {
     } catch (e) { error.textContent = e instanceof TypeError ? 'No connection. Try again.' : String(e.message || e); }
     finally { save.disabled = false; save.textContent = 'Save'; }
   };
+  save.onmousedown = (e) => e.preventDefault();   // keeps the keyboard, so nothing moves before the tap counts
   save.onclick = submit;
   inputs.forEach((el, i) => {
     el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (inputs[i + 1]) inputs[i + 1].focus(); else submit(); } };
@@ -6825,7 +6828,10 @@ function closeSheet({ fromHistory = false } = {}) {
     try { history.back(); } catch {}
   });
 }
-$('sheet').onclick = (e) => { if (e.target === $('sheet')) closeSheet(); };
+$('sheet').onclick = (e) => {
+  // A stray tap beside the sheet must not throw away a typed password.
+  if (e.target === $('sheet') && ![...$('sheetInner').querySelectorAll('.secretInput')].some((el) => el.value)) closeSheet();
+};
 function onSheetTouchStart(e) {
   if ($('sheet').classList.contains('hidden') || e.touches.length !== 1) return;
   const inner = $('sheetInner');
