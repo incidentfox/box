@@ -25,7 +25,7 @@ const base = `http://127.0.0.1:${port}`;
 writeFileSync(join(home, '.cc-mobile', 'url.txt'), `${base}\n`);
 const links = [
   cli('request', 'Example API token', '--file', 'token-desktop', '--length', '32'),
-  cli('request', 'Example app keys', '--file', 'keys', '--field', 'CLIENT_ID=Client ID', '--field', 'CLIENT_SECRET=Client secret'),
+  cli('request', 'Example app keys', '--file', 'keys', '--text', 'CLIENT_ID=Client ID', '--field', 'CLIENT_SECRET=Client secret'),
   cli('request', 'Example phone token', '--file', 'token-phone', '--length', '32'),
 ];
 const ids = links.map((l) => /\/secret\/([0-9a-f]{24})\)$/.exec(l)[1]);
@@ -80,7 +80,10 @@ try {
 
     await card.getByRole('button').click();
     const input = page.locator('.secretInput');
-    assert.equal(await input.getAttribute('type'), 'password');
+    // Hidden without being a password box, so a phone's password manager stays out of it.
+    const masking = () => input.evaluate((el) => getComputedStyle(el).webkitTextSecurity);
+    assert.equal(await page.locator('#sheetInner input[type=password]').count(), 0);
+    assert.equal(await masking(), 'disc');
     await input.fill('too-short');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('alert').getByText('should be 32 characters. This is 9.').waitFor();
@@ -93,7 +96,7 @@ try {
     await input.fill(VALUE);
     await shot('filled');
     await page.getByText('Show', { exact: true }).click();
-    assert.equal(await input.getAttribute('type'), 'text');
+    assert.equal(await masking(), 'none');
     await input.press('Enter');
     await card.getByText('Saved', { exact: true }).waitFor();
     await page.waitForTimeout(400);
@@ -110,6 +113,7 @@ try {
   await page.goto(`${base}/secret/${ids[1]}`);
   await login(page);
   await page.getByLabel('Client ID').fill('id-1');
+  assert.deepEqual(await page.locator('.secretInput').evaluateAll((all) => all.map((el) => getComputedStyle(el).webkitTextSecurity)), ['none', 'disc']);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByText('Client secret is empty').waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'phone-two-values.png') });
