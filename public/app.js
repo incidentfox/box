@@ -6740,11 +6740,12 @@ async function openSecretRequest(id) {
   if (!r || r.status !== 'waiting') return toast({ saved: 'Already saved', expired: 'This request expired' }[r?.status] || 'This request is unavailable');
   if (document.activeElement?.id === 'input') document.activeElement.blur();
   const inner = $('sheetInner');
+  // Not type="password": iPhones then treat the card as a login form, ask for a username and get in the way of saving.
   inner.innerHTML = `<h3>${esc(r.label)}</h3><p class="sheetText secretTo">${esc(r.destination)}${r.replace ? '<br>Replaces the current value' : ''}</p><div class="secretForm">` +
-    r.fields.map((f, i) => `${r.fields.length > 1 ? `<label class="acctLbl" for="secret${i}">${esc(f.label)}</label>` : ''}<input id="secret${i}" aria-label="${mdAttr(f.label)}" class="acctInput secretInput" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">`).join('') +
+    r.fields.map((f, i) => `${r.fields.length > 1 ? `<label class="acctLbl" for="secret${i}">${esc(f.label)}</label>` : ''}<input id="secret${i}" aria-label="${mdAttr(f.label)}" class="acctInput secretInput${f.visible ? '' : ' masked'}" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true">`).join('') +
     `<label class="secretShow"><input type="checkbox"> Show</label><p class="err secretErr" role="alert"></p><button type="button" class="btn primary secretSave">Save</button></div>`;
   const inputs = [...inner.querySelectorAll('.secretInput')], error = inner.querySelector('.secretErr'), save = inner.querySelector('.secretSave');
-  inner.querySelector('.secretShow input').onchange = (e) => inputs.forEach((el) => { el.type = e.target.checked ? 'text' : 'password'; });
+  inner.querySelector('.secretShow input').onchange = (e) => inputs.forEach((el, i) => el.classList.toggle('masked', !r.fields[i].visible && !e.target.checked));
   const submit = async () => {
     if (save.disabled) return;
     const empty = inputs.find((el) => !el.value.trim());
